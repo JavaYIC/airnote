@@ -1,4 +1,5 @@
 """Integration smoke test of our own Tk widgets, using isolated configuration."""
+from ctypes import wintypes
 import tempfile
 from pathlib import Path
 import tkinter as tk
@@ -9,6 +10,7 @@ from unittest.mock import patch
 import app
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
+from taskbar import TaskbarEntry
 
 
 def descendants(widget):
@@ -18,6 +20,39 @@ def descendants(widget):
 
 
 class WidgetTests(unittest.TestCase):
+    def test_native_taskbar_messages_are_processed_on_the_tk_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
+                root = tk.Tk()
+                root.withdraw()
+                hint = app.DeskHint(root)
+                hint.show_overlay()
+                hint.taskbar = TaskbarEntry(root, "AirNote Test", app.ICON,
+                                            hint.open_from_taskbar, hint.close_from_taskbar)
+                taskbar = hint.taskbar
+                post_message = app.win_api.user32.PostMessageW
+                post_message.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                wm_syscommand, sc_restore, wm_close = 0x0112, 0xF120, 0x0010
+                opened = []
+
+                def close_after_restore():
+                    opened.append(hint.editing)
+                    hint.finish_edit()
+                    post_message(taskbar.hwnd, wm_close, 0, 0)
+
+                root.after(10, lambda: post_message(taskbar.hwnd, wm_syscommand, sc_restore, 0))
+                root.after(400, close_after_restore)
+                timeout = root.after(1500, root.quit)
+                try:
+                    root.mainloop()
+                    self.assertEqual(opened, [True])
+                    self.assertIsNone(hint.taskbar)
+                finally:
+                    root.after_cancel(timeout)
+                    if hint.taskbar is not None:
+                        root.destroy()
+
     def test_taskbar_opens_editor_when_text_is_hidden_and_restores_note(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"

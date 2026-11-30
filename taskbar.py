@@ -69,7 +69,6 @@ class TaskbarEntry:
     CLASS_NAME = "AirNote.TaskbarEntry"
 
     def __init__(self, root, title, icon_path, on_activate, on_close):
-        self.root = root
         self.on_activate = on_activate
         self.on_close = on_close
         self.hwnd = None
@@ -77,8 +76,8 @@ class TaskbarEntry:
         self.icons = []
         self.registered = False
         self.ready = False
-        self.activate_job = self.close_job = None
-        self.handling_activation = False
+        self.activate_pending = self.close_pending = False
+        self.handling_request = False
         # The callback must stay alive for as long as Windows owns the HWND.
         self.procedure = WNDPROC(self.window_proc)
         try:
@@ -119,37 +118,35 @@ class TaskbarEntry:
             raise
 
     def window_proc(self, hwnd, message, wparam, lparam):
+        # Tcl may be dispatching a Win32 message here. Entering Tk via this
+        # ctypes callback would overwrite Tcl's saved Python thread state.
         if self.ready:
             if message == WM_CLOSE:
-                if self.close_job is None:
-                    self.close_job = self.root.after_idle(self.request_close)
+                self.close_pending = True
                 return 0
             restored = message == WM_SIZE and wparam == SIZE_RESTORED
             activated = message == WM_ACTIVATE and (wparam & 0xFFFF) != WA_INACTIVE
-            if (restored or activated) and self.activate_job is None and not self.handling_activation:
-                self.activate_job = self.root.after_idle(self.activate)
+            if (restored or activated) and not self.handling_request:
+                self.activate_pending = True
         return user32.DefWindowProcW(hwnd, message, wparam, lparam)
 
-    def activate(self):
-        self.activate_job = None
-        self.handling_activation = True
+    def poll(self):
+        """Run requests from a Tk event callback, outside the native procedure."""
+        activate, close = self.activate_pending, self.close_pending
+        self.activate_pending = self.close_pending = False
+        if not (activate or close):
+            return
+        self.handling_request = True
         try:
-            self.on_activate()
+            (self.on_close if close else self.on_activate)()
         finally:
             if self.hwnd and not user32.IsIconic(self.hwnd):
                 user32.ShowWindow(self.hwnd, SW_SHOWMINNOACTIVE)
-            self.handling_activation = False
-
-    def request_close(self):
-        self.close_job = None
-        self.on_close()
+            self.handling_request = False
 
     def close(self):
         self.ready = False
-        for job in (self.activate_job, self.close_job):
-            if job is not None:
-                self.root.after_cancel(job)
-        self.activate_job = self.close_job = None
+        self.activate_pending = self.close_pending = False
         if self.hwnd:
             user32.DestroyWindow(self.hwnd)
             self.hwnd = None

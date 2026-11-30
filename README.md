@@ -40,7 +40,7 @@ python -m unittest -v
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --distpath dist\v0.2.0 --workpath build\v0.2.0 AirNote.spec
+python -m PyInstaller --noconfirm --distpath dist\v0.3.0 --workpath build\v0.3.0 AirNote.spec
 ```
 
 ## 界面规范

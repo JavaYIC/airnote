@@ -2,7 +2,14 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.3.0
+
+- 修复从 Windows 任务栏打开编辑框时可能意外退出。
+- 提供带任务栏入口的 Windows 单文件程序。隐藏或清空桌面文字后，可从任务栏打开编辑框。
+
 ## v0.2.0
+
+此版本仅有源码标签，Windows 可执行文件随 v0.3.0 发布。
 
 - 新增 Windows 任务栏入口。桌面文字隐藏或清空后，任务栏中的 AirNote 图标仍然可用，点击可打开编辑框。
 - 建立中文更新日志，在 GitHub 上记录每次更新。

@@ -264,6 +264,10 @@ class DeskHint:
             self.toggle_hidden()
 
     def visibility_loop(self):
+        if self.taskbar is not None:
+            self.taskbar.poll()
+            if self.taskbar is None:
+                return
         self.poll_visibility()
         self.visibility_timer = self.root.after(100, self.visibility_loop)
 
@@ -275,6 +279,7 @@ class DeskHint:
                 self.root.after_cancel(timer)
         if self.taskbar is not None:
             self.taskbar.close()
+            self.taskbar = None
         self.hotkey.close()
 
     def poll(self):
