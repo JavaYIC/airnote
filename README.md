@@ -2,6 +2,8 @@
 
 Windows 桌面文字组件。桌面显示只有字形，周围的透明区域可直接点到下方窗口。可以固定显示一段文字，也可以按前台应用显示不同的提示。
 
+**[下载 AirNote.exe](https://github.com/JavaYIC/airnote/releases/latest/download/AirNote.exe)** · Windows 10/11（64 位），下载后双击运行。
+
 ![桌面文字叠加示例](screenshots/pure-text/floating-over-window.png)
 
 上图由两个实际窗口截图按运行时位置合成。
