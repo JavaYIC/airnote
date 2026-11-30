@@ -1,0 +1,338 @@
+"""Windows foreground detection, monitor geometry and overlay behavior."""
+import ctypes
+from ctypes import wintypes
+import os
+import queue
+import threading
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+user32.MonitorFromRect.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+get_system_dpi = getattr(user32, "GetDpiForSystem", None)
+get_dpi_context = getattr(user32, "GetThreadDpiAwarenessContext", None)
+context_awareness = getattr(user32, "GetAwarenessFromDpiAwarenessContext", None)
+if get_system_dpi:
+    get_system_dpi.restype = wintypes.UINT
+if get_dpi_context and context_awareness:
+    get_dpi_context.restype = ctypes.c_void_p
+    context_awareness.argtypes = [ctypes.c_void_p]
+    context_awareness.restype = ctypes.c_int
+shcore = ctypes.WinDLL("shcore")
+shcore.GetScaleFactorForMonitor.argtypes = [wintypes.HMONITOR, ctypes.POINTER(ctypes.c_int)]
+
+GA_ROOT = 2
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+HWND_TOPMOST = wintypes.HWND(-1)
+HWND_NOTOPMOST = wintypes.HWND(-2)
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+MONITOR_DEFAULTTONEAREST = 2
+DPI_AWARENESS_PER_MONITOR_AWARE = 2
+SPI_GETWORKAREA = 0x0030
+SPI_GETCLIENTAREAANIMATION = 0x1042
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
+
+dwmapi = ctypes.WinDLL("dwmapi")
+dwmapi.DwmSetWindowAttribute.argtypes = [
+    wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+]
+dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+
+
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD),
+        ("monitor", wintypes.RECT),
+        ("work", wintypes.RECT),
+        ("flags", wintypes.DWORD),
+    ]
+
+
+def enable_dpi_awareness():
+    # Tk 8.6 uses the system DPI; Windows scales it on other displays.
+    shcore.SetProcessDpiAwareness(1)
+
+
+def open_instance_mutex():
+    handle = kernel32.CreateMutexW(None, False, "Local\\DeskHint.Desktop.v1")
+    already_running = ctypes.get_last_error() == 183
+    return handle, already_running
+
+
+def application(hwnd):
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value or pid.value == os.getpid():
+        return None
+    handle = kernel32.OpenProcess(0x1000, False, pid.value)
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            return None
+        length = user32.GetWindowTextLengthW(hwnd)
+        title = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, title, length + 1)
+        return {"process": os.path.basename(path.value).casefold(), "path": path.value,
+                "title": title.value, "pid": pid.value}
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def foreground():
+    return application(user32.GetForegroundWindow())
+
+
+def running_apps():
+    result = {}
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    @callback_type
+    def collect(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            app = application(hwnd)
+            if app:
+                result[app["path"].casefold()] = app
+        return True
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.EnumWindows(collect, 0)
+    return sorted(result.values(), key=lambda app: app["process"])
+
+
+def _window_handle(widget):
+    inner = widget.winfo_toplevel().winfo_id()
+    # Tk widgets sit inside a native wrapper. GA_ROOT walks parents only,
+    # which matters for transient dialogs with an owner on another monitor.
+    return user32.GetAncestor(inner, GA_ROOT) or inner
+
+
+def _work_area(monitor):
+    info = MonitorInfo()
+    info.size = ctypes.sizeof(info)
+    if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return _logical_work_area(monitor, info)
+    area = wintypes.RECT()
+    if not user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(area), 0):
+        area.right, area.bottom = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    return area.left, area.top, area.right, area.bottom
+
+
+def _logical_work_area(monitor, info):
+    area = info.work
+    if get_dpi_context and context_awareness and context_awareness(get_dpi_context()) == DPI_AWARENESS_PER_MONITOR_AWARE:
+        return area.left, area.top, area.right, area.bottom
+    monitor_scale = ctypes.c_int()
+    shcore.GetScaleFactorForMonitor(monitor, ctypes.byref(monitor_scale))
+    if not monitor_scale.value:
+        return area.left, area.top, area.right, area.bottom
+
+    # Monitor rectangles are physical. A legacy Tk window uses system DPI,
+    # and DWM scales it about the destination monitor's top-left origin.
+    # Round inwards so the final rendered pixels still fit the work area.
+    app_dpi = get_system_dpi() if get_system_dpi else 96
+    numerator, denominator = app_dpi * 100, 96 * monitor_scale.value
+    x, y = info.monitor.left, info.monitor.top
+    left = x - ((x - area.left) * numerator // denominator)
+    top = y - ((y - area.top) * numerator // denominator)
+    right = x + ((area.right - x) * numerator // denominator)
+    bottom = y + ((area.bottom - y) * numerator // denominator)
+    return left, top, right, bottom
+
+
+def work_area(widget=None, *, point=None):
+    """Return the working bounds of the anchor's nearest display."""
+    if point is not None:
+        x, y = point
+        target = wintypes.RECT(x, y, x + 1, y + 1)
+        monitor = user32.MonitorFromRect(ctypes.byref(target), MONITOR_DEFAULTTONEAREST)
+    else:
+        handle = _window_handle(widget) if widget is not None else user32.GetForegroundWindow()
+        monitor = user32.MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST)
+    return _work_area(monitor)
+
+
+def clamp_window(widget, x, y, width, height, *, margin=0, anchored=False):
+    """Fit a rectangle to its destination or an anchored popup to its owner."""
+    if anchored:
+        left, top, right, bottom = work_area(widget)
+    else:
+        target = wintypes.RECT(x, y, x + width, y + height)
+        monitor = user32.MonitorFromRect(ctypes.byref(target), MONITOR_DEFAULTTONEAREST)
+        left, top, right, bottom = _work_area(monitor) if monitor else work_area(widget)
+    x = max(left + margin, min(x, right - width - margin))
+    y = max(top + margin, min(y, bottom - height - margin))
+    return x, y
+
+
+def place_window(widget, x, y):
+    """Move a mapped Tk window in signed virtual desktop coordinates."""
+    # Tk geometry interprets a negative offset as distance from the far edge.
+    return bool(user32.SetWindowPos(
+        _window_handle(widget), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    ))
+
+
+def window_position(widget):
+    """Read the actual top-left frame origin in virtual desktop coordinates."""
+    bounds = wintypes.RECT()
+    if user32.GetWindowRect(_window_handle(widget), ctypes.byref(bounds)):
+        return bounds.left, bounds.top
+    return widget.winfo_x(), widget.winfo_y()
+
+
+def make_overlay(widget, *, activate=False, topmost=True):
+    """Keep the overlay out of Alt+Tab and enable activation while editing."""
+    window = widget.winfo_toplevel()
+    if bool(window.attributes("-topmost")) != topmost:
+        window.attributes("-topmost", topmost)
+    hwnd = _window_handle(widget)
+    previous = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    style = previous | WS_EX_TOOLWINDOW
+    style = style & ~WS_EX_NOACTIVATE if activate else style | WS_EX_NOACTIVATE
+    if style != previous:
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+    user32.SetWindowPos(hwnd, HWND_TOPMOST if topmost else HWND_NOTOPMOST, 0, 0, 0, 0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED)
+
+
+def animations_enabled():
+    enabled = wintypes.BOOL()
+    result = user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0)
+    return bool(result and enabled.value)
+
+
+def _colorref(color):
+    red, green, blue = bytes.fromhex(color.removeprefix("#"))
+    return red | green << 8 | blue << 16
+
+
+def set_title_theme(widget, dark, *, background=None, foreground=None):
+    """Theme a native caption on Windows versions that expose DWM overrides."""
+    hwnd = _window_handle(widget)
+    values = [(DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark))]
+    if background:
+        values.append((DWMWA_CAPTION_COLOR, _colorref(background)))
+    if foreground:
+        values.append((DWMWA_TEXT_COLOR, _colorref(foreground)))
+    for attribute, value in values:
+        data = wintypes.DWORD(value)
+        dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(data), ctypes.sizeof(data))
+
+
+class VisibilityControl:
+    EVENT_NAME = "Local\\DeskHint.Show.v1"
+    HOTKEY_ID = 0x4448
+    EDIT_HOTKEY_ID = 0x4449
+    MODIFIERS = 0x4000 | 0x1 | 0x2  # MOD_NOREPEAT | MOD_ALT | MOD_CONTROL
+
+    def __init__(self):
+        user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+        user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateEventW.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.registered = False
+        self.edit_registered = False
+        self.thread_id = None
+        self.messages = queue.SimpleQueue()
+        self.edit_messages = queue.SimpleQueue()
+        self.ready = threading.Event()
+        self.thread = threading.Thread(target=self.listen, daemon=True)
+        self.thread.start()
+        self.ready.wait(1)
+        self.event = kernel32.CreateEventW(None, False, False, self.EVENT_NAME)
+
+    def listen(self):
+        self.thread_id = kernel32.GetCurrentThreadId()
+        self.registered = bool(user32.RegisterHotKey(None, self.HOTKEY_ID, self.MODIFIERS, ord("H")))
+        self.edit_registered = bool(user32.RegisterHotKey(None, self.EDIT_HOTKEY_ID, self.MODIFIERS, ord("E")))
+        self.ready.set()
+        if not (self.registered or self.edit_registered):
+            return
+        message = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if message.message != 0x0312:
+                    continue
+                if message.wParam == self.HOTKEY_ID:
+                    self.messages.put(True)
+                elif message.wParam == self.EDIT_HOTKEY_ID:
+                    self.edit_messages.put(True)
+        finally:
+            if self.registered:
+                user32.UnregisterHotKey(None, self.HOTKEY_ID)
+                self.registered = False
+            if self.edit_registered:
+                user32.UnregisterHotKey(None, self.EDIT_HOTKEY_ID)
+                self.edit_registered = False
+
+    def check(self):
+        toggle = False
+        while True:
+            try:
+                self.messages.get_nowait()
+                toggle = not toggle
+            except queue.Empty:
+                break
+        show = bool(self.event and kernel32.WaitForSingleObject(self.event, 0) == 0)
+        return toggle, show
+
+    def take_edit_request(self):
+        """Consume pending requests to open the editor."""
+        requested = False
+        while True:
+            try:
+                self.edit_messages.get_nowait()
+                requested = True
+            except queue.Empty:
+                return requested
+
+    def close(self):
+        if self.thread.is_alive():
+            user32.PostThreadMessageW(self.thread_id, 0x0012, 0, 0)
+            self.thread.join(timeout=1)
+        if self.event:
+            kernel32.CloseHandle(self.event)
+            self.event = None
+
+    @classmethod
+    def request_show(cls):
+        kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.OpenEventW.restype = wintypes.HANDLE
+        kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenEventW(2, False, cls.EVENT_NAME)
+        if handle:
+            kernel32.SetEvent(handle)
+            kernel32.CloseHandle(handle)

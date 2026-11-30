@@ -1,0 +1,195 @@
+"""Appearance integration checks against isolated config and real Tk widgets."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import tempfile
+import tkinter as tk
+import tkinter.font as tkfont
+from tkinter import ttk
+import unittest
+from unittest.mock import patch
+
+import app
+from model import initial_config, load_config, save_config
+from overlay import TEXT_KEY
+from themes import DEFAULT_THEME, THEMES, get_theme
+
+
+def descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from descendants(child)
+
+
+def contrast(first, second):
+    def luminance(color):
+        channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        channels = [n / 12.92 if n <= .04045 else ((n + .055) / 1.055) ** 2.4
+                    for n in channels]
+        return sum(n * weight for n, weight in zip(channels, (.2126, .7152, .0722)))
+    lo, hi = sorted((luminance(first), luminance(second)))
+    return (hi + .05) / (lo + .05)
+
+
+class AppearanceTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        folder = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.path = Path(folder) / "config.json"
+        self.stack.enter_context(patch.object(app, "CONFIG_PATH", self.path))
+        self.stack.enter_context(patch.object(app.win_api, "foreground", return_value=None))
+        hotkey = self.stack.enter_context(patch.object(app.win_api, "VisibilityControl"))
+        hotkey.return_value.registered = True
+        hotkey.return_value.check.return_value = (False, False)
+        hotkey.return_value.take_edit_request.return_value = False
+        self.stack.enter_context(patch.object(app.win_api, "make_overlay"))
+        self.root = tk.Tk()
+        self.addCleanup(self.destroy_root)
+        self.root.withdraw()
+
+    def destroy_root(self):
+        if self.root.winfo_exists():
+            # Multiple independent Tk roots share Tcl's pending timer registry
+            # in this test process; remove test timers before the next root.
+            for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+                self.root.tk.call("after", "cancel", timer)
+            self.root.destroy()
+
+    def start(self):
+        self.hint = app.DeskHint(self.root)
+        self.hint.open_settings()
+        self.window = self.hint.settings
+        self.root.update()
+
+    def test_each_skin_saves_immediately_and_updates_all_surfaces(self):
+        self.start()
+        original_text = self.hint.config["fallback"]
+        for theme_id in THEMES:
+            with self.subTest(theme=theme_id):
+                self.window.choose_theme(theme_id)
+                self.root.update()
+                expected = get_theme(theme_id)
+                self.assertEqual(load_config(self.path)["theme"], theme_id)
+                self.assertEqual(self.hint.theme, expected)
+                self.assertEqual(self.root.cget("bg"), TEXT_KEY)
+                self.assertEqual(self.hint.header.cget("bg"), expected["toolbar"])
+                self.assertEqual(self.hint.content.cget("bg"), TEXT_KEY)
+                self.assertEqual(self.hint.content.theme, expected)
+                self.assertEqual(self.window.cget("bg"), expected["bg"])
+                self.assertEqual(self.window.editor.cget("bg"), expected["panel"])
+                self.assertEqual(self.window.editor.cget("fg"), expected["text"])
+                self.assertEqual(self.window.theme, expected)
+                self.assertEqual(load_config(self.path)["fallback"], original_text)
+
+    def test_skin_and_opacity_do_not_save_or_discard_unsaved_content(self):
+        self.start()
+        original_text = self.hint.config["fallback"]
+        pending = "Ctrl + Shift + A | 未保存的提示\n\n第二组"
+        self.window.editor.delete("1.0", "end")
+        self.window.editor.insert("1.0", pending)
+        self.root.update()
+        self.assertTrue(self.window.dirty)
+        self.window.choose_theme("jade")
+        self.window.opacity_var.set(.91)
+        self.window.preview_opacity()
+        self.window.commit_opacity()
+        self.window.choose_theme("rose")
+        self.root.update()
+        saved = load_config(self.path)
+        self.assertEqual(saved["fallback"], original_text)
+        self.assertEqual(saved["theme"], "rose")
+        self.assertEqual(saved["opacity"], .91)
+        self.assertEqual(self.window.editor.get("1.0", "end-1c"), pending)
+        self.assertTrue(self.window.dirty)
+        self.window.save()
+        self.root.update()
+        saved = load_config(self.path)
+        self.assertEqual(saved["fallback"], pending)
+        self.assertEqual(saved["theme"], "rose")
+        self.assertEqual(saved["opacity"], .91)
+        self.assertEqual(get_theme(saved["theme"]), self.hint.theme)
+
+    def test_previously_saved_theme_is_loaded_and_old_config_remains_valid(self):
+        old = initial_config()
+        old.pop("theme")
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        self.assertNotIn("theme", load_config(self.path))
+        old["theme"] = "iris"
+        save_config(self.path, old)
+        self.start()
+        self.assertEqual(self.hint.theme, get_theme("iris"))
+        self.assertEqual(self.window.theme, get_theme("iris"))
+        self.assertEqual(self.hint.content.cget("bg"), TEXT_KEY)
+        self.assertEqual(get_theme("future-unknown-skin"), get_theme(DEFAULT_THEME))
+        old["theme"] = "future-unknown-skin"
+        save_config(self.path, old)
+        self.assertEqual(load_config(self.path)["theme"], "future-unknown-skin")
+
+    def test_legacy_config_without_theme_uses_default_skin(self):
+        old = initial_config()
+        old.pop("theme")
+        save_config(self.path, old)
+        self.start()
+        self.assertEqual(self.hint.theme, get_theme(DEFAULT_THEME))
+        self.assertEqual(self.window.theme, get_theme(DEFAULT_THEME))
+        self.assertEqual(self.hint.config["profiles"], old["profiles"])
+
+    def test_unknown_saved_theme_uses_default_skin(self):
+        data = initial_config()
+        data["theme"] = "future-unknown-skin"
+        save_config(self.path, data)
+        self.start()
+        self.assertEqual(self.hint.theme, get_theme(DEFAULT_THEME))
+        self.assertEqual(self.window.theme, get_theme(DEFAULT_THEME))
+
+    def test_text_roles_have_readable_contrast_in_all_skins(self):
+        # These are actual text/surface pairings in the app, not the unused
+        # solid accent roles. Window alpha is opaque for this color check.
+        pairs = (("text", "panel"), ("muted", "toolbar"),
+                 ("accent_ink", "panel"), ("selection_text", "selected"),
+                 ("text", "control"), ("text", "hover"))
+        for theme_id in THEMES:
+            theme = get_theme(theme_id)
+            for foreground, background in pairs:
+                with self.subTest(theme=theme_id, pair=(foreground, background)):
+                    self.assertGreaterEqual(contrast(theme[foreground], theme[background]), 4.5)
+
+    def test_minimum_settings_size_keeps_actions_visible_and_fonts_readable(self):
+        self.start()
+        self.window.geometry("780x580")
+        used_sizes = set()
+        for page in (self.window.bindings_page, self.window.appearance_page):
+            self.window.notebook.select(page)
+            self.root.update()
+            buttons = [w for w in descendants(self.window)
+                       if isinstance(w, ttk.Button) and w.winfo_ismapped()]
+            self.assertTrue({"保存", "关闭"}.issubset({w.cget("text") for w in buttons}))
+            for button in buttons:
+                x = button.winfo_rootx() - self.window.winfo_rootx()
+                y = button.winfo_rooty() - self.window.winfo_rooty()
+                self.assertGreaterEqual(x, 0, button.cget("text"))
+                self.assertGreaterEqual(y, 0, button.cget("text"))
+                self.assertLessEqual(x + button.winfo_width(), self.window.winfo_width(), button.cget("text"))
+                self.assertLessEqual(y + button.winfo_height(), self.window.winfo_height(), button.cget("text"))
+            style = ttk.Style(self.root)
+            for widget in descendants(self.window):
+                if not widget.winfo_ismapped():
+                    continue
+                value = None
+                if isinstance(widget, (tk.Label, tk.Text, tk.Listbox, ttk.Entry)):
+                    value = widget.cget("font")
+                elif isinstance(widget, ttk.Button):
+                    value = style.lookup(widget.cget("style") or "TButton", "font")
+                if value:
+                    font = tkfont.Font(root=self.root, font=value)
+                    # All authored fonts use negative sizes (logical pixels).
+                    size = font.actual("size")
+                    pixels = abs(size) if size < 0 else size * self.root.winfo_fpixels("1p")
+                    self.assertGreaterEqual(pixels, 12)
+                    used_sizes.add(round(pixels))
+        self.assertLessEqual(len(used_sizes), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
