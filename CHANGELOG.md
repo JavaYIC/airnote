@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.5.0
+
+- AirNote 图标从任务栏移到 Windows 系统托盘（通知区域）。隐藏或清空桌面文字后，托盘图标仍可使用。
+- 点击图标可打开编辑框，右键菜单提供编辑、显示或隐藏浮窗、设置和退出。
+
 ## v0.4.0
 
 - 本地程序固定在 `dist\AirNote.exe`，快捷方式可持续使用这个路径。旧版下载集中保存在 GitHub Releases。

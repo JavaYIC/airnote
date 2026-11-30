@@ -37,7 +37,7 @@ class DeskHint:
         self.current = None
         self.last_render = None
         self.settings = None
-        self.taskbar = None
+        self.tray = None
         self.hidden = self.editing = False
         self.menu = None
         self.menu_timer = self.theme_timer = self.notice_timer = None
@@ -239,7 +239,7 @@ class DeskHint:
         if self.editing:
             self.editor.focus_force()
 
-    def open_from_taskbar(self):
+    def open_from_tray(self):
         self.editor_anchor = self.root.winfo_pointerxy()
         self.begin_edit()
         if self.editing:
@@ -247,10 +247,8 @@ class DeskHint:
         else:
             self.editor_anchor = None
 
-    def close_from_taskbar(self):
-        if self.editing:
-            self.open_from_taskbar()
-        self.quit()
+    def open_tray_menu(self, x, y):
+        self.toggle_menu(position=(x, y))
 
     def poll_visibility(self):
         toggle, show = self.hotkey.check()
@@ -264,9 +262,9 @@ class DeskHint:
             self.toggle_hidden()
 
     def visibility_loop(self):
-        if self.taskbar is not None:
-            self.taskbar.poll()
-            if self.taskbar is None:
+        if self.tray is not None:
+            self.tray.poll()
+            if self.tray is None:
                 return
         self.poll_visibility()
         self.visibility_timer = self.root.after(100, self.visibility_loop)
@@ -277,9 +275,9 @@ class DeskHint:
         for timer in (self.menu_timer, self.theme_timer, self.notice_timer, self.poll_timer, self.visibility_timer):
             if timer is not None:
                 self.root.after_cancel(timer)
-        if self.taskbar is not None:
-            self.taskbar.close()
-            self.taskbar = None
+        if self.tray is not None:
+            self.tray.close()
+            self.tray = None
         self.hotkey.close()
 
     def poll(self):
@@ -388,7 +386,7 @@ class DeskHint:
         self.refresh_note(force=True)
         win_api.make_overlay(self.root, activate=False, topmost=self.topmost)
 
-    def toggle_menu(self, event=None):
+    def toggle_menu(self, event=None, *, position=None):
         if self.menu:
             self.close_menu()
             return
@@ -412,7 +410,7 @@ class DeskHint:
             ("改用深色文字" if self.theme["mode"] == "dark" else "改用浅色文字", self.toggle_theme, False),
             ("设置…", self.open_settings, False),
             None,
-            ("隐藏浮窗", self.toggle_hidden, False),
+            ("显示文字" if self.hidden else "隐藏文字", self.toggle_hidden, False),
             ("退出", self.quit, False),
         )
 
@@ -459,11 +457,14 @@ class DeskHint:
         menu.geometry(f"{POPUP_WIDTH}x{height}")
         rounded(menu_canvas, 0, 0, POPUP_WIDTH - 1, height - 1, RADIUS_POPUP,
                 fill=theme["surface"], outline=theme["border"])
-        x, anchor_y = ((event.x_root, event.y_root) if event else
-                       (self.root.winfo_rootx() + 8, self.root.winfo_rooty() + 24))
-        _, _, _, bottom = win_api.work_area(self.root)
+        if position is None:
+            position = ((event.x_root, event.y_root) if event else
+                        (self.root.winfo_rootx() + 8, self.root.winfo_rooty() + 24))
+        x, anchor_y = position
+        left, top, right, bottom = win_api.work_area(point=position)
         y = anchor_y + 6 if anchor_y + 6 + height <= bottom else anchor_y - height - 6
-        x, y = win_api.clamp_window(self.root, x, y, POPUP_WIDTH, height, margin=4, anchored=True)
+        x = max(left + 4, min(x, right - POPUP_WIDTH - 4))
+        y = max(top + 4, min(y, bottom - height - 4))
         if not self.reduce_motion:
             menu.attributes("-alpha", .32)
         menu.deiconify()
@@ -505,6 +506,7 @@ class DeskHint:
 
     def open_settings(self):
         if self.editing:
+            self.show_overlay()
             self.notify("请先保存或取消编辑")
             return
         self.close_menu()
@@ -513,6 +515,7 @@ class DeskHint:
             self.settings.focus_force()
             return
         self.settings = SettingsWindow(self, APP_NAME)
+        win_api.make_overlay(self.settings, activate=True)
 
     def apply_theme(self):
         target = self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))
@@ -551,17 +554,19 @@ class DeskHint:
 
     def quit(self):
         if self.editing:
+            self.show_overlay()
             self.notify("请先保存或取消编辑")
             return
         if self.settings and self.settings.winfo_exists():
-            self.settings.lift()
-            return
+            self.settings.close()
+            if self.settings is not None:
+                return
         if self.persist():
             self.root.destroy()
 
 
 def main():
-    from taskbar import TaskbarEntry
+    from tray import TrayIcon
 
     win_api.enable_dpi_awareness()
     mutex, already_running = win_api.open_instance_mutex()
@@ -579,8 +584,7 @@ def main():
         if not hasattr(application, "config"):
             return
         application.show_overlay()
-        application.taskbar = TaskbarEntry(root, APP_NAME, ICON, application.open_from_taskbar,
-                                            application.close_from_taskbar)
+        application.tray = TrayIcon(APP_NAME, ICON, application.open_from_tray, application.open_tray_menu)
         if "--edit" in sys.argv:
             root.after_idle(application.begin_edit)
         elif "--settings" in sys.argv:

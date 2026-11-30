@@ -10,7 +10,7 @@ from unittest.mock import patch
 import app
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
-from taskbar import TaskbarEntry
+from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
 
 
 def descendants(widget):
@@ -20,7 +20,7 @@ def descendants(widget):
 
 
 class WidgetTests(unittest.TestCase):
-    def test_native_taskbar_messages_are_processed_on_the_tk_loop(self):
+    def test_native_tray_messages_open_editor_and_menu_on_the_tk_loop(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
@@ -28,32 +28,45 @@ class WidgetTests(unittest.TestCase):
                 root.withdraw()
                 hint = app.DeskHint(root)
                 hint.show_overlay()
-                hint.taskbar = TaskbarEntry(root, "AirNote Test", app.ICON,
-                                            hint.open_from_taskbar, hint.close_from_taskbar)
-                taskbar = hint.taskbar
+                observed = []
+
+                def exit_from_menu(x, y):
+                    hint.open_tray_menu(x, y)
+                    menu = hint.menu
+                    observed.append(hint.hidden and menu is not None)
+                    if menu:
+                        quit_button = next(widget for widget in descendants(menu)
+                                           if isinstance(widget, tk.Button) and widget.cget("text").strip() == "退出")
+                        quit_button.invoke()
+
+                hint.tray = TrayIcon("AirNote Test", app.ICON, hint.open_from_tray, exit_from_menu)
+                tray = hint.tray
                 post_message = app.win_api.user32.PostMessageW
                 post_message.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-                wm_syscommand, sc_restore, wm_close = 0x0112, 0xF120, 0x0010
-                opened = []
 
-                def close_after_restore():
-                    opened.append(hint.editing)
+                def send_tray_message(event):
+                    wparam, lparam = (0, event | (tray.ICON_ID << 16)) if tray.version4 else (tray.ICON_ID, event)
+                    post_message(tray.hwnd, tray.CALLBACK_MESSAGE, wparam, lparam)
+
+                def open_menu_while_hidden():
+                    observed.append(hint.editing)
                     hint.finish_edit()
-                    post_message(taskbar.hwnd, wm_close, 0, 0)
+                    hint.toggle_hidden()
+                    send_tray_message(WM_CONTEXTMENU if tray.version4 else WM_RBUTTONUP)
 
-                root.after(10, lambda: post_message(taskbar.hwnd, wm_syscommand, sc_restore, 0))
-                root.after(400, close_after_restore)
-                timeout = root.after(1500, root.quit)
+                root.after(10, lambda: send_tray_message(NIN_SELECT if tray.version4 else WM_LBUTTONUP))
+                root.after(400, open_menu_while_hidden)
+                timeout = root.after(1600, root.quit)
                 try:
                     root.mainloop()
-                    self.assertEqual(opened, [True])
-                    self.assertIsNone(hint.taskbar)
+                    self.assertEqual(observed, [True, True])
+                    self.assertIsNone(hint.tray)
                 finally:
                     root.after_cancel(timeout)
-                    if hint.taskbar is not None:
+                    if hint.tray is not None:
                         root.destroy()
 
-    def test_taskbar_opens_editor_when_text_is_hidden_and_restores_note(self):
+    def test_tray_opens_editor_when_text_is_hidden_and_restores_note(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             note_position = [180, 120]
@@ -67,7 +80,7 @@ class WidgetTests(unittest.TestCase):
                     hint.toggle_hidden()
                     self.assertTrue(hint.hidden)
 
-                    hint.open_from_taskbar()
+                    hint.open_from_tray()
                     root.update()
                     self.assertTrue(hint.editing)
                     self.assertFalse(hint.hidden)
@@ -109,6 +122,7 @@ class WidgetTests(unittest.TestCase):
                     save.invoke()
                     root.update()
                     self.assertEqual(load_config(config_path)["fallback"], "测试通用提示\nCtrl + A")
+                    hint.settings.close()
                     hint.poll()
                     self.assertEqual(hint.display_text, "测试通用提示\nCtrl + A")
                     hint.toggle_hidden()
