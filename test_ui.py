@@ -18,6 +18,36 @@ def descendants(widget):
 
 
 class WidgetTests(unittest.TestCase):
+    def test_taskbar_opens_editor_when_text_is_hidden_and_restores_note(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            note_position = [180, 120]
+            save_config(config_path, {**initial_config(), "position": note_position, "topmost": False})
+            with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    hint.toggle_hidden()
+                    self.assertTrue(hint.hidden)
+
+                    hint.open_from_taskbar()
+                    root.update()
+                    self.assertTrue(hint.editing)
+                    self.assertFalse(hint.hidden)
+                    self.assertTrue(root.attributes("-topmost"))
+                    self.assertEqual(root.pack_slaves(), [hint.edit_panel])
+
+                    hint.finish_edit()
+                    root.update_idletasks()
+                    self.assertFalse(root.attributes("-topmost"))
+                    self.assertEqual(root.pack_slaves(), [hint.content])
+                    self.assertEqual(list(app.win_api.window_position(root)), note_position)
+                    self.assertEqual(load_config(config_path)["position"], note_position)
+                finally:
+                    root.destroy()
+
     def test_switch_edit_save_and_restore_visibility(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"

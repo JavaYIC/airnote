@@ -37,10 +37,12 @@ class DeskHint:
         self.current = None
         self.last_render = None
         self.settings = None
+        self.taskbar = None
         self.hidden = self.editing = False
         self.menu = None
         self.menu_timer = self.theme_timer = self.notice_timer = None
         self.drag = None
+        self.editor_anchor = None
         self.position = self.config.get("position")
         self.width = WIDTH
         self.max_content = 520
@@ -154,8 +156,11 @@ class DeskHint:
         if self.position is None:
             left, top, right, _ = win_api.work_area()
             self.position = (max(left, right - WIDTH - 36), top + 72)
-        self.fit_monitor(*self.position, repaint=True)
-        win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost)
+        if self.editing and self.editor_anchor is not None:
+            self.resize_overlay()
+        else:
+            self.fit_monitor(*self.position, repaint=True)
+        win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
 
     def fit_monitor(self, x, y, *, repaint=False):
         left, top, right, bottom = win_api.work_area(point=(x, y))
@@ -182,7 +187,14 @@ class DeskHint:
     def resize_overlay(self):
         height = self.overlay_height()
         self.root.geometry(f"{self.width}x{height}")
-        if self.position is not None and self.root.winfo_ismapped():
+        if not self.root.winfo_ismapped():
+            return
+        if self.editing and self.editor_anchor is not None:
+            left, top, right, bottom = win_api.work_area(point=self.editor_anchor)
+            x = max(left, (left + right - self.width) // 2)
+            y = max(top, (top + bottom - height) // 2)
+            win_api.place_window(self.root, x, y)
+        elif self.position is not None:
             self.position = win_api.clamp_window(self.root, *self.position, self.width, height, margin=4)
             win_api.place_window(self.root, *self.position)
 
@@ -203,6 +215,7 @@ class DeskHint:
         moved = (x, y) != self.drag[2:]
         self.drag = None
         if moved:
+            self.editor_anchor = None
             self.fit_monitor(x, y)
             self.save_appearance(position=list(self.position))
 
@@ -219,14 +232,25 @@ class DeskHint:
             self.root.withdraw()
 
     def show_overlay(self):
-        was_mapped = self.root.winfo_ismapped()
         self.hidden = False
         self.root.deiconify()
         self.root.update_idletasks()
-        if was_mapped:
-            win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost)
+        win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
         if self.editing:
             self.editor.focus_force()
+
+    def open_from_taskbar(self):
+        self.editor_anchor = self.root.winfo_pointerxy()
+        self.begin_edit()
+        if self.editing:
+            self.resize_overlay()
+        else:
+            self.editor_anchor = None
+
+    def close_from_taskbar(self):
+        if self.editing:
+            self.open_from_taskbar()
+        self.quit()
 
     def poll_visibility(self):
         toggle, show = self.hotkey.check()
@@ -249,6 +273,8 @@ class DeskHint:
         for timer in (self.menu_timer, self.theme_timer, self.notice_timer, self.poll_timer, self.visibility_timer):
             if timer is not None:
                 self.root.after_cancel(timer)
+        if self.taskbar is not None:
+            self.taskbar.close()
         self.hotkey.close()
 
     def poll(self):
@@ -348,6 +374,7 @@ class DeskHint:
             self.root.after_cancel(self.notice_timer)
             self.notice_timer = None
         self.editing = False
+        self.editor_anchor = None
         self.edit_panel.pack_forget()
         self.content.pack(fill="both", expand=True)
         self.root.configure(bg=TEXT_KEY)
@@ -529,6 +556,8 @@ class DeskHint:
 
 
 def main():
+    from taskbar import TaskbarEntry
+
     win_api.enable_dpi_awareness()
     mutex, already_running = win_api.open_instance_mutex()
     if already_running:
@@ -545,6 +574,8 @@ def main():
         if not hasattr(application, "config"):
             return
         application.show_overlay()
+        application.taskbar = TaskbarEntry(root, APP_NAME, ICON, application.open_from_taskbar,
+                                            application.close_from_taskbar)
         if "--edit" in sys.argv:
             root.after_idle(application.begin_edit)
         elif "--settings" in sys.argv:

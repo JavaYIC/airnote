@@ -2,7 +2,7 @@
 
 Windows 桌面文字组件。桌面显示只有字形，周围的透明区域可直接点到下方窗口。可以固定显示一段文字，也可以按前台应用显示不同的提示。
 
-**[下载 AirNote.exe](https://github.com/JavaYIC/airnote/releases/latest/download/AirNote.exe)** · Windows 10/11（64 位），下载后双击运行。
+**[下载 AirNote.exe](https://github.com/JavaYIC/airnote/releases/latest/download/AirNote.exe)** · **[更新日志](CHANGELOG.md)** · Windows 10/11（64 位），下载后双击运行。
 
 ![桌面文字叠加示例](screenshots/pure-text/floating-over-window.png)
 
@@ -13,9 +13,9 @@ Windows 桌面文字组件。桌面显示只有字形，周围的透明区域可
 ## 使用
 
 1. 双击 `AirNote.exe`。首次打开会显示一行置顶文字。
-2. 双击文字或按 `Ctrl + Alt + E` 打开编辑框。点击「保存」或按 `Ctrl + Enter` 提交，点击「取消」或按 `Esc` 放弃本次改动。
+2. 点击 Windows 任务栏里的 AirNote 图标、双击文字或按 `Ctrl + Alt + E` 打开编辑框。点击「保存」或按 `Ctrl + Enter` 提交，点击「取消」或按 `Esc` 放弃本次改动。
 3. 拖动字形可移动文字。右键文字可调整置顶、切换显示模式或文字颜色、打开设置，以及隐藏或退出。
-4. `Ctrl + Alt + H` 显示或隐藏文字。清空后桌面保持空白，可按编辑快捷键或重新双击程序打开编辑。
+4. `Ctrl + Alt + H` 显示或隐藏文字。隐藏或清空后，任务栏图标仍可用，点击即可重新编辑。
 
 「固定便签」保留换行、空格和 `|` 等文字。「跟随应用」会按程序完整路径或进程名匹配提示，未绑定时显示通用文字。跟随模式支持 `快捷键 | 说明` 两列排版，空行分组。较长内容会换行，并可用滚轮滚动。
 
@@ -40,7 +40,7 @@ python -m unittest -v
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --distpath dist\v0.1.1 --workpath build\v0.1.1 AirNote.spec
+python -m PyInstaller --noconfirm --distpath dist\v0.2.0 --workpath build\v0.2.0 AirNote.spec
 ```
 
 ## 界面规范

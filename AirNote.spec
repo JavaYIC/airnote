@@ -11,8 +11,8 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 icon = 'assets/combo-styles/02-frosted-acrylic-app.ico'
-version = (0, 1, 1, 0)
-version_label = '0.1.1'
+version = (0, 2, 0, 0)
+version_label = '.'.join(map(str, version[:3]))
 metadata = VSVersionInfo(
     ffi=FixedFileInfo(
         filevers=version, prodvers=version, mask=0x3f, flags=0,
