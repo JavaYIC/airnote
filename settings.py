@@ -779,9 +779,9 @@ class SettingsWindow(tk.Toplevel):
             self.refresh()
 
     def help(self):
-        self._message("使用帮助", "拖动浮窗顶部可以移动位置，点击编辑可直接修改提示。\n"
-                      "每行一条提示，空行分组。写成「快捷键 | 说明」可分成两列。\n\n"
-                      "Ctrl + Alt + H 可显示或隐藏浮窗，也可以双击程序恢复浮窗。", "知道了")
+        self._message("使用帮助", "左键点击托盘图标可选择显示内容。悬停组件后点击齿轮进入编辑。\n"
+                      "拖动编辑框标题可移动位置，右键可保存并退出编辑。\n\n"
+                      "计时模式中，点击数字可开始或暂停。按 Ctrl + Alt + H 显示或隐藏组件。", "知道了")
 
     def close(self):
         if self.editor.edit_modified():

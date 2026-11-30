@@ -3,13 +3,17 @@ import re
 import tkinter as tk
 import tkinter.font as tkfont
 
-from themes import FONT_BODY, FONT_FLOATING, get_theme
+from themes import FONT_BODY, FONT_FLOATING, RADIUS_SMALL, get_theme
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
 # color-keyed glyph edges neutral when Windows anti-aliases them.
 GAP = "#bdee63"
 TEXT_KEY = "#888888"
+GEAR_SIZE = 28
+GEAR_MARGIN = 4
+GEAR_NEARBY = 20
+TIMER_CLOCK_SIZE = 38
 
 
 def groups(text):
@@ -39,20 +43,73 @@ def rounded(canvas, x, y, right, bottom, radius, **options):
     )
 
 
+class HoverGear(tk.Canvas):
+    """A small viewport control with independent pointer bindings."""
+
+    def __init__(self, parent, command):
+        super().__init__(parent, bg=parent.cget("bg"), borderwidth=0, highlightthickness=0,
+                         width=GEAR_SIZE, height=GEAR_SIZE, cursor="hand2")
+        self.command = command
+        self.theme = parent.theme
+        self.hovered = self.pressed = False
+        self.face = rounded(self, 1, 1, GEAR_SIZE - 1, GEAR_SIZE - 1, RADIUS_SMALL)
+        self.glyph = self.create_text(GEAR_SIZE // 2, GEAR_SIZE // 2,
+                                      text="\ue713", font=("Segoe MDL2 Assets", -15))
+        self.paint()
+        self.bind("<Enter>", lambda _event: self.hover(True))
+        self.bind("<Leave>", lambda _event: self.hover(False))
+        self.bind("<ButtonPress-1>", self.press)
+        self.bind("<ButtonRelease-1>", self.release)
+
+    def paint(self):
+        role = "pressed" if self.pressed and self.hovered else "hover" if self.hovered else "surface"
+        self.itemconfigure(self.face, fill=self.theme[role], outline=self.theme["border"])
+        self.itemconfigure(self.glyph, fill=self.theme["text"])
+
+    def hover(self, hovered):
+        self.hovered = hovered
+        self.paint()
+
+    def press(self, _event):
+        self.pressed = True
+        self.paint()
+        return "break"
+
+    def release(self, event):
+        clicked = self.pressed and 0 <= event.x < GEAR_SIZE and 0 <= event.y < GEAR_SIZE
+        self.pressed = False
+        self.paint()
+        if clicked:
+            self.command(event)
+        return "break"
+
+    def hide(self):
+        self.place_forget()
+        self.pressed = False
+        self.hover(False)
+
+
 class HintList(tk.Canvas):
     def __init__(self, parent, theme=None, *, transparent=False):
         self.theme = theme or get_theme(None)
         self.transparent = transparent
         super().__init__(parent, bg=TEXT_KEY if transparent else self.theme["panel"], highlightthickness=0,
                          borderwidth=0, width=WIDTH, height=1, yscrollincrement=20)
-        self.font = tkfont.Font(root=parent, font=FONT_FLOATING if transparent else FONT_BODY)
+        self.base_font = FONT_FLOATING if transparent else FONT_BODY
+        self.font = tkfont.Font(root=parent, font=self.base_font)
         self.key_font = self.font
+        self.timer_font = tkfont.Font(root=parent, family="Consolas", size=-TIMER_CLOCK_SIZE)
+        self.timer_caption = tkfont.Font(root=parent, font=FONT_BODY)
+        self.text_scale = 1.0
+        self.timer_content = self.timer_layout = None
+        self.gear = None
         self.text = ""
         self.plain = False
         self.layout_width = WIDTH
         self.max_height = 520
         self.content_height = 1
         self.bind("<MouseWheel>", self._scroll)
+        self.bind("<Unmap>", lambda _event: self.update_gear_at(None, None))
 
     def _scroll(self, event):
         if event.delta:
@@ -63,17 +120,62 @@ class HintList(tk.Canvas):
     def set_theme(self, theme):
         self.theme = theme
         self.configure(bg=TEXT_KEY if self.transparent else theme["panel"])
-        for tag, role in (("body", "text"), ("key", "accent_ink"), ("muted", "muted")):
+        for tag, role in (("body", "text"), ("clock", "text"), ("key", "accent_ink"), ("muted", "muted")):
             self.itemconfigure(tag, fill=theme[role])
+        if self.gear is not None:
+            self.gear.theme = theme
+            self.gear.configure(bg=self.cget("bg"))
+            self.gear.paint()
 
     def set_view(self, width, max_height):
         self.layout_width = width
         self.max_height = max_height
         self.configure(width=width)
 
+    def set_gear(self, command):
+        if self.gear is None:
+            self.gear = HoverGear(self, command)
+        else:
+            self.gear.command = command
+
+    def update_gear_at(self, x, y):
+        gear = self.gear
+        if gear is None:
+            return
+        near = False
+        if x is not None and y is not None and self.winfo_ismapped():
+            left, top = self.winfo_rootx(), self.winfo_rooty()
+            near = (left - GEAR_NEARBY <= x < left + self.winfo_width() + GEAR_NEARBY and
+                    top - GEAR_NEARBY <= y < top + self.winfo_height() + GEAR_NEARBY)
+        placed = bool(gear.winfo_manager())
+        if near and not placed:
+            gear.place(relx=1, x=-GEAR_MARGIN, y=GEAR_MARGIN, anchor="ne")
+        elif placed and not near:
+            gear.hide()
+
+    def set_scale(self, scale):
+        """Reflow the current read view at a different font scale."""
+        scale = max(0.7, min(2.0, float(scale)))
+        if scale == self.text_scale:
+            return min(self.content_height, self.max_height)
+        self.text_scale = scale
+        self.font.configure(size=round(self.base_font[1] * scale))
+        self.timer_caption.configure(size=round(FONT_BODY[1] * scale))
+        if self.timer_content is not None:
+            return self.render_timer(*self.timer_content)
+        scroll = self.yview()[0]
+        height = self.render(self.text, plain=self.plain)
+        self.yview_moveto(scroll)
+        return height
+
+    def content_right(self, padding):
+        reserved = GEAR_SIZE + GEAR_MARGIN if self.gear is not None else 0
+        return self.layout_width - padding - reserved
+
     def render(self, text, *, plain=False):
         self.text = text
         self.plain = plain
+        self.timer_content = self.timer_layout = None
         self.delete("all")
         width = self.layout_width
         has_text = bool(text.strip())
@@ -81,7 +183,7 @@ class HintList(tk.Canvas):
             return self.fit(1)
         padding = 4 if self.transparent else 16
         min_height = 1 if self.transparent else 102
-        left, right = padding, width - padding
+        left, right = padding, self.content_right(padding)
         if plain:
             value = text if has_text else "便签为空，点击编辑添加文字。"
             label = self.create_text(left, 2 if self.transparent else 14,
@@ -122,7 +224,39 @@ class HintList(tk.Canvas):
                 y = max(y + 32, row_bottom + (4 if self.transparent else 7))
         return self.fit(max(min_height, y + padding))
 
+    def render_timer(self, label, clock, hint=""):
+        """Render a stable, transparent timer with a separate tabular clock."""
+        self.timer_content = (label, clock, hint)
+        layout = (label, hint, len(clock), self.text_scale, self.layout_width, self.max_height)
+        if self.timer_layout == layout:
+            self.itemconfigure("clock", text=clock)
+            return min(self.content_height, self.max_height)
+        self.timer_layout = layout
+        self.delete("all")
+        padding = 4 if self.transparent else 16
+        available = self.content_right(padding) - padding
+        y = 2 if self.transparent else 14
+        if label:
+            item = self.create_text(padding, y, text=label, anchor="nw", width=available,
+                                    fill=self.theme["accent_ink"], font=self.timer_caption, tags="key")
+            y = self.bbox(item)[3] + 3
+        target = round(TIMER_CLOCK_SIZE * self.text_scale)
+        self.timer_font.configure(size=-target)
+        measured = self.timer_font.measure(clock)
+        if measured > available:
+            self.timer_font.configure(size=-max(1, int(target * available / measured)))
+        item = self.create_text(padding, y, text=clock, anchor="nw", fill=self.theme["text"],
+                                font=self.timer_font, tags="clock")
+        y = self.bbox(item)[3]
+        if hint:
+            item = self.create_text(padding, y + 4, text=hint, anchor="nw", width=available,
+                                    fill=self.theme["muted"], font=self.timer_caption, tags="muted")
+            y = self.bbox(item)[3]
+        return self.fit(y + padding)
+
     def fit(self, total):
+        if self.gear is not None:
+            total = max(total, GEAR_SIZE + 2 * GEAR_MARGIN)
         self.content_height = total
         visible = min(total, self.max_height)
         self.configure(height=visible, scrollregion=(0, 0, self.layout_width, total))

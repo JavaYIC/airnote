@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ def descendants(widget):
 
 
 class WidgetTests(unittest.TestCase):
-    def test_native_tray_messages_open_editor_and_menu_on_the_tk_loop(self):
+    def test_native_tray_messages_open_mode_chooser_and_menu_on_the_tk_loop(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
@@ -39,7 +40,18 @@ class WidgetTests(unittest.TestCase):
                                            if isinstance(widget, tk.Button) and widget.cget("text").strip() == "退出")
                         quit_button.invoke()
 
-                hint.tray = TrayIcon("AirNote Test", app.ICON, hint.open_from_tray, exit_from_menu)
+                def choose_countdown():
+                    hint.open_from_tray()
+                    choices = {widget.cget("text").strip("✓ "): widget for widget in descendants(hint.menu)
+                               if isinstance(widget, tk.Button)} if hint.menu else {}
+                    observed.append(set(choices) == {"倒计时", "自定义文字", "番茄钟"} and not hint.editing)
+                    if "倒计时" in choices:
+                        choices["倒计时"].invoke()
+                    observed.append(hint.widget == "countdown" and not hint.editing)
+                    hint.toggle_hidden()
+                    send_tray_message(WM_CONTEXTMENU if tray.version4 else WM_RBUTTONUP)
+
+                hint.tray = TrayIcon("AirNote Test", app.ICON, choose_countdown, exit_from_menu)
                 tray = hint.tray
                 post_message = app.win_api.user32.PostMessageW
                 post_message.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -48,25 +60,18 @@ class WidgetTests(unittest.TestCase):
                     wparam, lparam = (0, event | (tray.ICON_ID << 16)) if tray.version4 else (tray.ICON_ID, event)
                     post_message(tray.hwnd, tray.CALLBACK_MESSAGE, wparam, lparam)
 
-                def open_menu_while_hidden():
-                    observed.append(hint.editing)
-                    hint.finish_edit()
-                    hint.toggle_hidden()
-                    send_tray_message(WM_CONTEXTMENU if tray.version4 else WM_RBUTTONUP)
-
                 root.after(10, lambda: send_tray_message(NIN_SELECT if tray.version4 else WM_LBUTTONUP))
-                root.after(400, open_menu_while_hidden)
-                timeout = root.after(1600, root.quit)
+                timeout = root.after(8000, root.quit)
                 try:
                     root.mainloop()
-                    self.assertEqual(observed, [True, True])
+                    self.assertEqual(observed, [True, True, True])
                     self.assertIsNone(hint.tray)
                 finally:
                     root.after_cancel(timeout)
                     if hint.tray is not None:
                         root.destroy()
 
-    def test_tray_opens_editor_when_text_is_hidden_and_restores_note(self):
+    def test_opening_editor_when_hidden_restores_note_after_cancel(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             note_position = [180, 120]
@@ -80,7 +85,7 @@ class WidgetTests(unittest.TestCase):
                     hint.toggle_hidden()
                     self.assertTrue(hint.hidden)
 
-                    hint.open_from_tray()
+                    hint.begin_edit()
                     root.update()
                     self.assertTrue(hint.editing)
                     self.assertFalse(hint.hidden)
@@ -93,6 +98,47 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(root.pack_slaves(), [hint.content])
                     self.assertEqual(list(app.win_api.window_position(root)), note_position)
                     self.assertEqual(load_config(config_path)["position"], note_position)
+                finally:
+                    root.destroy()
+
+    def test_timer_edit_saves_size_style_and_position_with_right_click(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    hint.change_widget("countdown")
+                    width = hint.width
+                    hint.begin_edit()
+                    hint.timer_fields["minutes"].set("0")
+                    hint.timer_fields["seconds"].set("9")
+                    hint.edit_scale.set(1.25)
+                    hint.style_picker.current(hint.styles.index("paper"))
+                    hint.preview_edit_style()
+                    hint.drag_start(SimpleNamespace(x_root=300, y_root=120))
+                    hint.drag_move(SimpleNamespace(x_root=160, y_root=180))
+                    hint.drag_end(None)
+                    hint.save_on_right_click(None)
+                    saved = load_config(config_path)
+                    self.assertFalse(hint.editing)
+                    self.assertEqual(saved["timers"]["countdown_seconds"], 9)
+                    self.assertEqual(saved["widget_scale"], 1.25)
+                    self.assertEqual(saved["theme"], "paper")
+                    self.assertEqual(saved["position"], list(hint.position))
+                    self.assertGreater(hint.width, width)
+                    self.assertEqual(hint.display_text, "00:09")
+                    root.update_idletasks()
+                    hint.content.event_generate("<ButtonPress-1>", x=8, y=32)
+                    self.assertFalse(hint.timers["countdown"].running)
+                    hint.content.event_generate("<ButtonRelease-1>", x=8, y=32)
+                    self.assertTrue(hint.timers["countdown"].running)
+                    hint.change_widget("pomodoro")
+                    self.assertIn("专注", hint.name)
+                    self.assertTrue(hint.timers["countdown"].running)
+                    self.assertEqual(hint.display_text, "25:00")
                 finally:
                     root.destroy()
 

@@ -1,4 +1,4 @@
-"""Windows desktop note and application-aware prompt."""
+"""Windows desktop overlays for notes, countdowns and Pomodoro sessions."""
 import copy
 import os
 from pathlib import Path
@@ -6,20 +6,26 @@ import sys
 from time import monotonic
 import tkinter as tk
 from tkinter import messagebox, ttk
+import winsound
 
-from model import load_config, profile_key, resolve, save_config
+from model import (MAX_FOCUS_ROUNDS, MAX_SCALE, MAX_TIMER_SECONDS, MIN_SCALE, WIDGET_KINDS,
+                   load_config, profile_key, resolve, save_config)
 from overlay import GAP, TEXT_KEY, WIDTH, HintList, rounded
 from settings import SettingsWindow, configure_styles
 from themes import (DEFAULT_THEME, FONT_BODY, FONT_SMALL, MOTION_MS, POPUP_MS,
-                    RADIUS_POPUP, SPACE, get_theme, interpolate_theme)
+                    RADIUS_POPUP, SPACE, THEMES, get_theme, interpolate_theme)
+from timers import DEFAULT_TIMER_SETTINGS, Timer, format_time
 import win_api
 
 APP_NAME = "AirNote"
 # Keep the original data folder so existing notes and settings load in AirNote.
 CONFIG_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "DeskHint" / "config.json"
 ICON = Path(__file__).resolve().parent / "assets" / "combo-styles" / "02-frosted-acrylic-app.ico"
-EDITOR_CHROME = 80
+EDITOR_CHROME = 116
 POPUP_WIDTH = 214
+TIMER_WIDTH = 248
+WIDGET_NAMES = dict(zip(WIDGET_KINDS, ("倒计时", "自定义文字", "番茄钟")))
+PHASE_NAMES = {"countdown": "倒计时", "focus": "专注", "short_break": "短休", "long_break": "长休"}
 
 
 class DeskHint:
@@ -33,6 +39,7 @@ class DeskHint:
             root.destroy()
             return
         self.config.setdefault("mode", "application")
+        self.timers = {kind: Timer(kind, self.config.get("timers")) for kind in ("countdown", "pomodoro")}
 
         self.current = None
         self.last_render = None
@@ -42,9 +49,9 @@ class DeskHint:
         self.menu = None
         self.menu_timer = self.theme_timer = self.notice_timer = None
         self.drag = None
-        self.editor_anchor = None
         self.position = self.config.get("position")
-        self.width = WIDTH
+        self.width = self.preferred_width()
+        self.monitor_width = WIDTH * 2
         self.max_content = 520
         self.content_height = 102
         self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))
@@ -62,10 +69,9 @@ class DeskHint:
 
         self.content = HintList(root, self.theme, transparent=True)
         self.content.pack(fill="both", expand=True)
-        self.content.bind("<ButtonPress-1>", self.drag_start)
-        self.content.bind("<B1-Motion>", self.drag_move)
-        self.content.bind("<ButtonRelease-1>", self.drag_end)
-        self.content.bind("<Double-Button-1>", lambda _event: self.begin_edit() or "break")
+        self.content.set_scale(self.widget_scale)
+        self.content.set_gear(lambda _event: self.begin_edit())
+        self.content.bind("<ButtonRelease-1>", self.activate_content)
         self.content.bind("<Button-3>", self.toggle_menu)
 
         self.edit_panel = tk.Frame(root, bd=0, padx=12, pady=8)
@@ -81,20 +87,42 @@ class DeskHint:
             widget.bind("<B1-Motion>", self.drag_move)
             widget.bind("<ButtonRelease-1>", self.drag_end)
 
+        self.edit_tools = tk.Frame(self.edit_panel, bd=0)
+        self.edit_tools.pack(fill="x", pady=(0, 8))
+        self.size_label = tk.Label(self.edit_tools, bd=0, font=FONT_SMALL)
+        self.size_label.pack(side="left", padx=(0, 8))
+        self.edit_scale = tk.DoubleVar(master=root, value=1.0)
+        self.scale_slider = ttk.Scale(self.edit_tools, from_=MIN_SCALE, to=MAX_SCALE, length=90,
+                                     variable=self.edit_scale, command=self.preview_edit_size,
+                                     style="Desk.Horizontal.TScale")
+        self.scale_slider.pack(side="left")
+        self.style_label = tk.Label(self.edit_tools, text="样式", bd=0, font=FONT_SMALL)
+        self.styles = tuple(THEMES)
+        self.style_picker = ttk.Combobox(self.edit_tools, state="readonly", width=8,
+                                        values=tuple(THEMES[key]["name"] for key in self.styles))
+        self.style_picker.pack(side="right", padx=(8, 0))
+        self.style_label.pack(side="right")
+        self.style_picker.bind("<<ComboboxSelected>>", self.preview_edit_style)
+
         self.footer = tk.Frame(self.edit_panel, bd=0)
         self.footer.pack(fill="x", side="bottom", pady=(8, 0))
         self.status = tk.Label(self.footer, font=FONT_SMALL, anchor="w", padx=0, bd=0)
-        self.status.pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(self.footer, text="保存", width=5, style="Note.Primary.TButton",
                    command=self.save_edit).pack(side="right")
         ttk.Button(self.footer, text="取消", width=5, style="Note.TButton",
                    command=self.finish_edit).pack(side="right", padx=(0, SPACE[0]))
+        self.status.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.editor = tk.Text(self.edit_panel, wrap="word", undo=True, autoseparators=True,
                               font=FONT_BODY, padx=12, pady=8, borderwidth=0, highlightthickness=1,
                               spacing2=3, insertwidth=2, exportselection=False)
         self.editor.pack(fill="both", expand=True)
-        self.editor.bind("<Control-Return>", lambda _event: self.save_edit() or "break")
-        self.editor.bind("<Escape>", lambda _event: self.finish_edit() or "break")
+        self.timer_panel = tk.Frame(self.edit_panel, bd=0)
+        self.timer_fields = {}
+        self.timer_first_field = None
+        self.timer_preview = None
+        root.bind("<Control-Return>", lambda _event: self.save_edit() or "break")
+        root.bind("<Escape>", lambda _event: self.finish_edit() or "break")
+        root.bind("<Button-3>", self.save_on_right_click, add="+")
 
         self.name = ""
         self.status_role = "muted"
@@ -121,6 +149,17 @@ class DeskHint:
         return self.config.get("mode", "application")
 
     @property
+    def widget(self):
+        return self.config.get("widget", "text")
+
+    @property
+    def widget_scale(self):
+        return self.config.get("widget_scale", 1.0)
+
+    def preferred_width(self):
+        return round((WIDTH if self.widget == "text" else TIMER_WIDTH) * self.widget_scale)
+
+    @property
     def topmost(self):
         return self.config.get("topmost", True)
 
@@ -136,10 +175,15 @@ class DeskHint:
     def apply_palette(self, theme):
         self.visual_theme = theme
         self.root.configure(bg=theme["bg"] if self.editing else TEXT_KEY)
-        for widget in (self.edit_panel, self.header, self.footer):
+        for widget in (self.edit_panel, self.header, self.edit_tools, self.footer, self.timer_panel):
             widget.configure(bg=theme["toolbar"])
         self.heading.configure(bg=theme["toolbar"], fg=theme["text"])
         self.scope.configure(bg=theme["toolbar"], fg=theme["muted"])
+        for label in (self.size_label, self.style_label):
+            label.configure(bg=theme["toolbar"], fg=theme["muted"])
+        for child in self.timer_panel.winfo_children():
+            if isinstance(child, tk.Label):
+                child.configure(bg=theme["toolbar"], fg=theme["text"])
         self.status.configure(bg=theme["toolbar"], fg=theme[self.status_role])
         self.editor.configure(bg=theme["input"], fg=theme["text"], insertbackground=theme["text"],
                               selectbackground=theme["selected"], selectforeground=theme["selection_text"],
@@ -156,15 +200,13 @@ class DeskHint:
         if self.position is None:
             left, top, right, _ = win_api.work_area()
             self.position = (max(left, right - WIDTH - 36), top + 72)
-        if self.editing and self.editor_anchor is not None:
-            self.resize_overlay()
-        else:
-            self.fit_monitor(*self.position, repaint=True)
+        self.fit_monitor(*self.position, repaint=True)
         win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
 
     def fit_monitor(self, x, y, *, repaint=False):
         left, top, right, bottom = win_api.work_area(point=(x, y))
-        width = min(WIDTH, max(254, right - left - 16))
+        self.monitor_width = max(200, right - left - 16)
+        width = min(self.preferred_width(), self.monitor_width)
         max_content = max(102, min(520, bottom - top - EDITOR_CHROME - 20))
         if (width, max_content) != (self.width, self.max_content) or repaint:
             self.width, self.max_content = width, max_content
@@ -176,26 +218,27 @@ class DeskHint:
                 self.content.yview_moveto(scroll)
         else:
             self.resize_overlay()
-        self.position = win_api.clamp_window(self.root, x, y, self.width, self.overlay_height(), margin=4)
+        self.position = win_api.clamp_window(self.root, x, y, self.overlay_width(), self.overlay_height(), margin=4)
         win_api.place_window(self.root, *self.position)
+
+    def overlay_width(self):
+        return min(self.monitor_width, max(WIDTH, self.width)) if self.editing else self.width
 
     def overlay_height(self):
         if self.editing:
+            if self.widget != "text":
+                base_height = 254 if self.widget == "pomodoro" else 228
+                return base_height + round(24 * max(0, self.edit_scale.get() - 1))
             return min(self.max_content, max(158, self.content_height)) + EDITOR_CHROME
         return self.content_height
 
     def resize_overlay(self):
-        height = self.overlay_height()
-        self.root.geometry(f"{self.width}x{height}")
+        width, height = self.overlay_width(), self.overlay_height()
+        self.root.geometry(f"{width}x{height}")
         if not self.root.winfo_ismapped():
             return
-        if self.editing and self.editor_anchor is not None:
-            left, top, right, bottom = win_api.work_area(point=self.editor_anchor)
-            x = max(left, (left + right - self.width) // 2)
-            y = max(top, (top + bottom - height) // 2)
-            win_api.place_window(self.root, x, y)
-        elif self.position is not None:
-            self.position = win_api.clamp_window(self.root, *self.position, self.width, height, margin=4)
+        if self.position is not None:
+            self.position = win_api.clamp_window(self.root, *self.position, width, height, margin=4)
             win_api.place_window(self.root, *self.position)
 
     def drag_start(self, event):
@@ -215,9 +258,9 @@ class DeskHint:
         moved = (x, y) != self.drag[2:]
         self.drag = None
         if moved:
-            self.editor_anchor = None
             self.fit_monitor(x, y)
-            self.save_appearance(position=list(self.position))
+            if self.editing:
+                self.edit_position_changed = True
 
     def toggle_pin(self):
         if self.save_appearance(topmost=not self.topmost):
@@ -229,6 +272,7 @@ class DeskHint:
             self.show_overlay()
         else:
             self.hidden = True
+            self.content.update_gear_at(None, None)
             self.root.withdraw()
 
     def show_overlay(self):
@@ -237,17 +281,15 @@ class DeskHint:
         self.root.update_idletasks()
         win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
         if self.editing:
-            self.editor.focus_force()
+            self.focus_editor()
 
     def open_from_tray(self):
-        self.editor_anchor = self.root.winfo_pointerxy()
-        self.begin_edit()
-        if self.editing:
-            self.resize_overlay()
-        else:
-            self.editor_anchor = None
+        self.toggle_menu(position=self.root.winfo_pointerxy(), choose_widget=True)
 
     def open_tray_menu(self, x, y):
+        if self.editing:
+            self.save_edit()
+            return
         self.toggle_menu(position=(x, y))
 
     def poll_visibility(self):
@@ -267,6 +309,8 @@ class DeskHint:
             if self.tray is None:
                 return
         self.poll_visibility()
+        if not self.editing and not self.hidden and self.root.winfo_ismapped():
+            self.content.update_gear_at(*self.root.winfo_pointerxy())
         self.visibility_timer = self.root.after(100, self.visibility_loop)
 
     def cleanup(self, event):
@@ -281,6 +325,12 @@ class DeskHint:
         self.hotkey.close()
 
     def poll(self):
+        completed = [timer.tick() for timer in self.timers.values()]
+        if any(completed):
+            try:
+                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+            except RuntimeError:
+                pass
         current = win_api.foreground()
         if current:
             self.current = current
@@ -295,28 +345,50 @@ class DeskHint:
         return "" if self.mode == "fixed" else profile_key(
             self.config, current.get("process", ""), current.get("path", ""))
 
+    def activate_content(self, _event):
+        timer = self.timers.get(self.widget)
+        if timer is not None and not self.editing:
+            timer.toggle()
+            self.refresh_note()
+
     def refresh_note(self, *, force=False):
         if self.editing and not force:
             return
-        current = self.current or {}
+        timer = self.timers.get(self.widget)
         fixed = self.mode == "fixed"
-        name, text, bound = (("桌面便签", self.config["fallback"], False) if fixed else
-                             resolve(self.config, current.get("process", ""), current.get("path", "")))
-        rendered = (self.mode, name, text, bound)
+        if timer is not None:
+            name = PHASE_NAMES[timer.phase]
+            remaining = timer.seconds_left
+            text = format_time(remaining)
+            hint = "点击暂停" if timer.running else "点击开始"
+            if self.widget == "pomodoro":
+                name = "番茄钟 · " + name
+            elif remaining == 0:
+                hint = "已结束 · 点击重新开始"
+            rendered = (self.widget, name, text, hint)
+        else:
+            current = self.current or {}
+            name, text, bound = (("桌面便签", self.config["fallback"], False) if fixed else
+                                 resolve(self.config, current.get("process", ""), current.get("path", "")))
+            rendered = (self.widget, self.mode, name, text, bound)
+        first_render = self.last_render is None
         if not force and rendered == self.last_render:
             return
         self.last_render = rendered
         self.name, self.display_text = name, text
-        self.scope.configure(text=(name[:12] + "…" if len(name) > 12 else name) if not fixed else "")
+        scope = name if timer is not None or not fixed else "拖动标题移动"
+        self.scope.configure(text=scope[:12] + "…" if len(scope) > 12 else scope)
         self.content.set_view(self.width, self.max_content)
-        self.content_height = self.content.render(text, plain=fixed)
-        self.resize_overlay()
+        height = self.content.render_timer(name, text, hint) if timer is not None else self.content.render(text, plain=fixed)
+        if first_render or force or height != self.content_height:
+            self.content_height = height
+            self.resize_overlay()
         if self.notice_timer is None and not self.editing:
             self.default_status()
 
     def default_status(self):
         self.notice_timer = None
-        label = "Ctrl + Enter 保存"
+        label = "右键保存并退出"
         self.status_role = "muted"
         self.status.configure(text=label, fg=self.visual_theme["muted"])
 
@@ -338,12 +410,18 @@ class DeskHint:
             return
         self.refresh_note()
         self.edit_target = self.note_target()
+        self.edit_original_position = self.position
+        self.edit_position_changed = False
         self.editing = True
+        self.content.update_gear_at(None, None)
         self.content.pack_forget()
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", self.display_text)
-        self.editor.edit_reset()
-        self.editor.mark_set("insert", "end-1c")
+        self.heading.configure(text="编辑" + WIDGET_NAMES[self.widget])
+        self.edit_scale.set(self.widget_scale)
+        theme_id = self.config.get("theme", DEFAULT_THEME)
+        self.style_picker.current(self.styles.index(theme_id if theme_id in self.styles else DEFAULT_THEME))
+        self.populate_editor()
+        self.preview_edit_size()
+        self.apply_palette(self.theme)
         self.edit_panel.pack(fill="both", expand=True)
         self.root.configure(bg=self.visual_theme["bg"])
         self.root.attributes("-transparentcolor", "")
@@ -354,39 +432,149 @@ class DeskHint:
         self.resize_overlay()
         self.show_overlay()
 
-    def save_edit(self):
+    def populate_editor(self):
+        if self.widget == "text":
+            self.timer_panel.pack_forget()
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", self.display_text)
+            self.editor.edit_reset()
+            self.editor.mark_set("insert", "end-1c")
+            self.editor.pack(fill="both", expand=True)
+            return
+
+        self.editor.pack_forget()
+        for child in self.timer_panel.winfo_children():
+            child.destroy()
+        values = {**DEFAULT_TIMER_SETTINGS, **self.config.get("timers", {})}
+        if self.widget == "countdown":
+            minutes, seconds = divmod(values["countdown_seconds"], 60)
+            fields = (("minutes", "分钟", minutes), ("seconds", "秒", seconds))
+        else:
+            fields = (("focus_seconds", "专注（分）", values["focus_seconds"] // 60),
+                      ("short_break_seconds", "短休（分）", values["short_break_seconds"] // 60),
+                      ("long_break_seconds", "长休（分）", values["long_break_seconds"] // 60),
+                      ("long_break_every", "长休间隔（轮）", values["long_break_every"]))
+        self.timer_fields = {}
+        self.timer_first_field = None
+        self.timer_preview = tk.Label(self.timer_panel, bd=0, anchor="w",
+                                      text=format_time(self.timers[self.widget].seconds_left))
+        self.timer_preview.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 7))
+        for index, (key, label, value) in enumerate(fields):
+            row, column = divmod(index, 2)
+            column *= 2
+            tk.Label(self.timer_panel, text=label, font=FONT_SMALL, bd=0, anchor="w").grid(
+                row=row + 1, column=column, sticky="w", padx=(0, 6), pady=2)
+            variable = self.timer_fields[key] = tk.StringVar(master=self.root, value=str(value))
+            entry = ttk.Entry(self.timer_panel, width=7, textvariable=variable)
+            entry.grid(row=row + 1, column=column + 1, sticky="ew", padx=(0, 8), pady=2)
+            self.timer_panel.columnconfigure(column + 1, weight=1)
+            if self.timer_first_field is None:
+                self.timer_first_field = entry
+        ttk.Button(self.timer_panel, text="保存并重置", style="Note.TButton",
+                   command=lambda: self.save_edit(reset_timer=True)).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(7, 0))
+        self.timer_panel.pack(fill="both", expand=True)
+
+    def focus_editor(self):
+        widget = self.editor if self.widget == "text" else self.timer_first_field
+        if widget is not None:
+            widget.focus_force()
+
+    def preview_edit_size(self, _event=None):
+        scale = self.edit_scale.get()
+        self.size_label.configure(text=f"大小 {scale:.0%}")
+        self.editor.configure(font=(FONT_BODY[0], -round(abs(FONT_BODY[1]) * scale)))
+        if self.timer_preview is not None and self.timer_preview.winfo_exists():
+            self.timer_preview.configure(font=("Consolas", -round(25 * scale), "bold"))
+        if self.editing and self.widget != "text":
+            self.resize_overlay()
+
+    def preview_edit_style(self, _event=None):
+        theme = get_theme(self.styles[self.style_picker.current()])
+        self.configure_controls(theme)
+        self.apply_palette(theme)
+
+    def save_on_right_click(self, _event):
+        if self.editing:
+            self.save_edit()
+            return "break"
+
+    def timer_settings_from_editor(self):
+        try:
+            values = {key: int(variable.get()) for key, variable in self.timer_fields.items()}
+        except ValueError:
+            raise ValueError("请输入整数时长") from None
+        if self.widget == "countdown":
+            minutes, seconds = values["minutes"], values["seconds"]
+            if minutes < 0 or not 0 <= seconds < 60 or not 0 < minutes * 60 + seconds <= MAX_TIMER_SECONDS:
+                raise ValueError("秒数为 0–59，总时长最多 24 小时")
+            return {"countdown_seconds": minutes * 60 + seconds}
+        if not all(1 <= values[key] <= MAX_TIMER_SECONDS // 60 for key in ("focus_seconds", "short_break_seconds", "long_break_seconds")):
+            raise ValueError("番茄钟时长须为 1–1440 分钟")
+        if not 1 <= values["long_break_every"] <= MAX_FOCUS_ROUNDS:
+            raise ValueError("长休间隔须为 1–99 轮")
+        return {key: value * 60 if key.endswith("_seconds") else value for key, value in values.items()}
+
+    def save_edit(self, *, reset_timer=False):
         if not self.editing:
             return
         previous = self.config
-        self.config = copy.deepcopy(previous)
-        text = self.editor.get("1.0", "end-1c")
-        if self.edit_target:
-            self.config["profiles"][self.edit_target]["text"] = text
+        updated = copy.deepcopy(previous)
+        timer = self.timers.get(self.widget)
+        if timer is not None:
+            try:
+                timer_settings = self.timer_settings_from_editor()
+            except ValueError as error:
+                self.notify(str(error), "danger")
+                return
+            updated["timers"] = {**updated.get("timers", {}), **timer_settings}
         else:
-            self.config["fallback"] = text
+            text = self.editor.get("1.0", "end-1c")
+            if self.edit_target:
+                updated["profiles"][self.edit_target]["text"] = text
+            else:
+                updated["fallback"] = text
+        updated["widget_scale"] = round(self.edit_scale.get(), 2)
+        updated["theme"] = self.styles[self.style_picker.current()]
+        if self.edit_position_changed:
+            updated["position"] = list(self.position)
+        self.config = updated
         if not self.persist(report=False):
             self.config = previous
-            self.notify("保存失败，文字仍在编辑框", "danger")
+            self.notify("保存失败，编辑内容已保留", "danger")
             return
-        self.finish_edit()
+        if timer is not None:
+            timer.configure(timer_settings)
+            if reset_timer:
+                timer.reset()
+        self.finish_edit(saved=True)
 
-    def finish_edit(self):
+    def finish_edit(self, *, saved=False):
         if not self.editing:
             return
         if self.notice_timer is not None:
             self.root.after_cancel(self.notice_timer)
             self.notice_timer = None
         self.editing = False
-        self.editor_anchor = None
+        if not saved or not self.edit_position_changed:
+            self.position = self.edit_original_position
         self.edit_panel.pack_forget()
         self.content.pack(fill="both", expand=True)
         self.root.configure(bg=TEXT_KEY)
         self.root.attributes("-transparentcolor", TEXT_KEY)
         self.root.attributes("-alpha", self.config.get("opacity", 1.0))
-        self.refresh_note(force=True)
+        self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))
+        self.configure_controls(self.theme)
+        self.apply_palette(self.theme)
+        self.content.set_scale(self.widget_scale)
+        if self.position is not None:
+            self.fit_monitor(*self.position, repaint=True)
+        else:
+            self.width = min(self.preferred_width(), self.monitor_width)
+            self.refresh_note(force=True)
         win_api.make_overlay(self.root, activate=False, topmost=self.topmost)
 
-    def toggle_menu(self, event=None, *, position=None):
+    def toggle_menu(self, event=None, *, position=None, choose_widget=False):
         if self.menu:
             self.close_menu()
             return
@@ -400,19 +588,17 @@ class DeskHint:
         menu_canvas.pack(fill="both", expand=True)
         panel = tk.Frame(menu_canvas, bg=theme["surface"], bd=0)
         panel.place(x=8, y=8, relwidth=1, width=-16)
-        items = (
-            ("编辑文字", self.begin_edit, False),
-            ("窗口置顶", self.toggle_pin, self.topmost),
-            None,
-            ("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed"),
-            ("跟随应用", lambda: self.change_mode("application"), self.mode == "application"),
-            None,
-            ("改用深色文字" if self.theme["mode"] == "dark" else "改用浅色文字", self.toggle_theme, False),
-            ("设置…", self.open_settings, False),
-            None,
-            ("显示文字" if self.hidden else "隐藏文字", self.toggle_hidden, False),
-            ("退出", self.quit, False),
-        )
+        if choose_widget:
+            items = tuple((label, lambda key=kind: self.change_widget(key), self.widget == kind)
+                          for kind, label in WIDGET_NAMES.items())
+        else:
+            items = (("编辑组件", self.begin_edit, False), ("窗口置顶", self.toggle_pin, self.topmost), None)
+            if self.widget == "text":
+                items += (("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed"),
+                          ("跟随应用", lambda: self.change_mode("application"), self.mode == "application"), None)
+            items += (("设置…", self.open_settings, False), None,
+                      ("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden, False),
+                      ("退出", self.quit, False))
 
         def execute(command):
             self.close_menu()
@@ -493,16 +679,23 @@ class DeskHint:
             menu, self.menu = self.menu, None
             menu.destroy()
             if self.editing:
-                self.editor.focus_force()
+                self.focus_editor()
+
+    def change_widget(self, kind):
+        if self.editing:
+            self.show_overlay()
+            self.notify("请先保存或取消编辑")
+            return
+        if kind != self.widget and not self.save_appearance(widget=kind):
+            return
+        self.show_overlay()
+        self.reposition()
 
     def change_mode(self, mode):
         if self.editing:
             self.notify("请先保存或取消编辑")
         elif self.mode != mode and self.save_appearance(mode=mode):
             self.refresh_note()
-
-    def toggle_theme(self):
-        self.save_appearance(theme="paper" if self.theme["mode"] == "dark" else "slate")
 
     def open_settings(self):
         if self.editing:

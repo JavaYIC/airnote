@@ -3,8 +3,14 @@ import json
 import os
 from pathlib import Path
 from themes import DEFAULT_THEME
+from timers import DEFAULT_TIMER_SETTINGS
 
-DEFAULT_TEXT = "双击这行文字开始编辑"
+DEFAULT_TEXT = "悬停文字，点击齿轮编辑"
+WIDGET_KINDS = ("countdown", "text", "pomodoro")
+MIN_SCALE = .75
+MAX_SCALE = 2.0
+MAX_TIMER_SECONDS = 86400
+MAX_FOCUS_ROUNDS = 99
 # Only exact defaults shipped by earlier releases are upgraded. User-written
 # notes, including punctuation and spacing, must stay untouched.
 LEGACY_FALLBACKS = (
@@ -18,6 +24,7 @@ ANKI_TEXT = "空格 | 显示答案\n1 / 2 / 3 / 4 | 选择评分\nE | 编辑当�
 def initial_config():
     return {"version": 1, "position": None, "opacity": 1.0, "theme": DEFAULT_THEME,
             "mode": "fixed", "topmost": True,
+            "widget": "text", "widget_scale": 1.0, "timers": DEFAULT_TIMER_SETTINGS.copy(),
             "fallback": DEFAULT_TEXT,
             "profiles": {"anki.exe": {"name": "Anki", "text":
                 ANKI_TEXT}}}
@@ -34,6 +41,22 @@ def validate(data):
         raise ValueError("显示模式格式错误")
     if type(data.get("topmost", True)) is not bool:
         raise ValueError("置顶设置格式错误")
+    if data.get("widget", "text") not in WIDGET_KINDS:
+        raise ValueError("组件类型格式错误")
+    scale = data.get("widget_scale", 1.0)
+    if type(scale) not in (int, float) or not MIN_SCALE <= scale <= MAX_SCALE:
+        raise ValueError("组件大小格式错误")
+    timers = data.get("timers", {})
+    if not isinstance(timers, dict) or any(
+            type(timers.get(key, default)) is not int or timers.get(key, default) < 1
+            for key, default in DEFAULT_TIMER_SETTINGS.items()):
+        raise ValueError("计时器设置格式错误")
+    durations = {**DEFAULT_TIMER_SETTINGS, **timers}
+    if durations["countdown_seconds"] > MAX_TIMER_SECONDS or durations["long_break_every"] > MAX_FOCUS_ROUNDS:
+        raise ValueError("计时器设置超出范围")
+    for key in ("focus_seconds", "short_break_seconds", "long_break_seconds"):
+        if durations[key] > MAX_TIMER_SECONDS or durations[key] % 60:
+            raise ValueError("番茄钟时长须为有效的整分钟")
     profiles = data.get("profiles")
     if not isinstance(profiles, dict):
         raise ValueError("应用绑定格式错误")
@@ -57,6 +80,8 @@ def load_config(path):
     if not path.exists():
         return initial_config()
     data = validate(json.loads(path.read_text(encoding="utf-8")))
+    if "widget" not in data and data["fallback"] == "双击这行文字开始编辑":
+        data["fallback"] = DEFAULT_TEXT
     if "mode" not in data:
         if data["fallback"] in LEGACY_FALLBACKS:
             data["fallback"] = DEFAULT_TEXT
