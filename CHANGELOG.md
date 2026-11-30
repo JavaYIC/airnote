@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.4.0
+
+- 本地程序固定在 `dist\AirNote.exe`，快捷方式可持续使用这个路径。旧版下载集中保存在 GitHub Releases。
+- 更新后继续读取原有便签、应用绑定和外观设置。
+
 ## v0.3.0
 
 - 修复从 Windows 任务栏打开编辑框时可能意外退出。

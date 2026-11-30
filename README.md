@@ -36,12 +36,14 @@ python app.py
 python -m unittest -v
 ```
 
-使用 PyInstaller 构建 Windows 单文件程序。
+使用 PyInstaller 构建 Windows 单文件程序。本地快捷方式可一直指向 `dist\AirNote.exe`。更新前先退出当前运行的 AirNote。
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --distpath dist\v0.3.0 --workpath build\v0.3.0 AirNote.spec
+python -m PyInstaller --noconfirm --distpath dist --workpath build AirNote.spec
 ```
+
+历史版本可在 [GitHub Releases](https://github.com/JavaYIC/airnote/releases) 找到。
 
 ## 界面规范
 

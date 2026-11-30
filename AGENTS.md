@@ -10,6 +10,6 @@
 
 ## 版本与发布
 
-- 每次改动完成并推送时，次版本号加一，补丁号归零，例如 `v0.2.0` → `v0.3.0`。同步更新 `AirNote.spec` 的版本和 README 的打包路径。
-- 运行 `python -m unittest -v`。打包到独立的 `dist\vX.Y.Z\` 与 `build\vX.Y.Z\`，启动本次 `AirNote.exe` 验证改动和已有配置兼容性。
-- 推送后创建同版本 GitHub Release，上传 `AirNote.exe`，使用更新日志中对应的中文条目作为发布说明。确认 README 的最新版下载入口可访问本次发布。
+- 每次改动完成并推送时，次版本号加一，补丁号归零，例如 `v0.3.0` → `v0.4.0`。同步更新 `AirNote.spec` 和中文更新日志。
+- 运行 `python -m unittest -v`。将打包产物放在固定路径 `dist\AirNote.exe`，并启动验证改动和已有配置兼容性。可先打包到 Git 忽略的 `build` 目录，正常退出运行中的 AirNote 后再替换固定路径下的文件。
+- 推送后创建同版本 GitHub Release，上传 `AirNote.exe`，使用更新日志中对应的中文条目作为发布说明。通过 GitHub Releases 保存历史版本，并确认 README 的最新版下载入口可访问本次发布。
