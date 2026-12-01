@@ -14,12 +14,15 @@ from edit_tools import InlineTools
 from model import (MAX_FOCUS_ROUNDS, MAX_SCALE, MAX_TIMER_SECONDS, MIN_SCALE, WIDGET_KINDS,
                    load_config, profile_key, resolve, save_config)
 from overlay import GAP, TEXT_KEY, WIDTH, HintList, rounded
+from popup_shadow import PopupShadow, SHADOW_MARGIN
 from settings import SettingsWindow, configure_styles
 from text_effects import glyph_clusters, jelly_color, supports_jelly
-from themes import (DEFAULT_TEXT_EFFECT, DEFAULT_THEME, FONT_BODY, FONT_SMALL, MOTION_MS,
+from themes import (DEFAULT_TEXT_EFFECT, DEFAULT_THEME, FONT_BODY, FONT_SMALL, FONT_TRAY, MOTION_MS,
                     POPUP_MS, RADIUS_POPUP, SPACE, TEXT_EFFECT_NAMES, THEMES,
+                    TRAY_MENU_INSET, TRAY_MENU_RADIUS, TRAY_MENU_WIDTH,
                     font_options, get_theme, interpolate_theme)
 from timers import DEFAULT_TIMER_SETTINGS, Timer, format_time
+from tray_icons import menu_icon
 import win_api
 
 APP_NAME = "AirNote"
@@ -39,6 +42,12 @@ class MenuItem(NamedTuple):
     action: Callable[[], None]
     selected: bool = False
     preview: tuple[str, str] | None = None
+    icon: str | None = None
+
+
+class MenuHeading(NamedTuple):
+    title: str
+    detail: str = ""
 
 
 class DeskHint:
@@ -328,7 +337,7 @@ class DeskHint:
         if self.editing:
             self.save_edit()
             return
-        self.toggle_menu(position=(x, y))
+        self.toggle_menu(position=(x, y), tray=True)
 
     def poll_visibility(self):
         toggle, show = self.hotkey.check()
@@ -779,7 +788,7 @@ class DeskHint:
             self.refresh_note(force=True)
         win_api.make_overlay(self.root, activate=False, topmost=self.topmost)
 
-    def toggle_menu(self, event=None, *, position=None, choose_widget=False):
+    def toggle_menu(self, event=None, *, position=None, choose_widget=False, tray=False):
         if self.menu:
             self.close_menu()
             return
@@ -787,21 +796,40 @@ class DeskHint:
             items = tuple(MenuItem(label, lambda key=kind: self.change_widget(key), self.widget == kind)
                           for kind, label in WIDGET_NAMES.items())
         else:
-            items = (MenuItem("编辑组件", self.begin_edit), MenuItem("窗口置顶", self.toggle_pin, self.topmost), None)
-            if self.widget == "text":
-                items += (MenuItem("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed"),
-                          MenuItem("跟随应用", lambda: self.change_mode("application"), self.mode == "application"),
-                          None)
-            items += (MenuItem("设置…", self.open_settings), None,
-                      MenuItem("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden),
-                      MenuItem("退出", self.quit))
+            items = self.context_menu_items(tray=tray)
         if position is None:
             position = ((event.x_root, event.y_root) if event else
                         (self.root.winfo_rootx() + 8, self.root.winfo_rooty() + 24))
-        self.show_menu(items, position)
+        self.show_menu(items, position, width=TRAY_MENU_WIDTH if tray else POPUP_WIDTH, tray=tray)
 
-    def show_menu(self, items, position, *, above=None, width=POPUP_WIDTH):
+    def context_menu_items(self, *, tray):
+        edit = MenuItem("编辑组件", self.begin_edit, icon="edit")
+        pin = MenuItem("窗口置顶", self.toggle_pin, self.topmost, icon="pin")
+        settings = MenuItem("设置…", self.open_settings, icon="settings")
+        visibility = MenuItem("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden,
+                              icon="show" if self.hidden else "hide")
+        quit_item = MenuItem("退出", self.quit, icon="exit")
+        modes = ()
+        if self.widget == "text":
+            modes = (
+                MenuItem("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed", icon="note"),
+                MenuItem("跟随应用", lambda: self.change_mode("application"), self.mode == "application", icon="app"),
+            )
+        if tray:
+            items = (MenuHeading("组件", WIDGET_NAMES[self.widget]), edit, pin, visibility, None)
+            if modes:
+                items += (MenuHeading("显示方式"), *modes, None)
+            return (*items, settings, None, quit_item)
+        items = (edit, pin, None)
+        if modes:
+            items += (*modes, None)
+        return (*items, settings, None, visibility, quit_item)
+
+    def show_menu(self, items, position, *, above=None, width=POPUP_WIDTH, tray=False):
         theme = self.visual_theme
+        inset = TRAY_MENU_INSET if tray else SPACE[1]
+        radius = TRAY_MENU_RADIUS if tray else RADIUS_POPUP
+        row_padding = 3 if tray else (4 if above is not None else 6)
         menu = self.menu = tk.Toplevel(self.root)
         menu.withdraw()
         menu.overrideredirect(True)
@@ -810,7 +838,7 @@ class DeskHint:
         menu_canvas = tk.Canvas(menu, bg=GAP, bd=0, highlightthickness=0)
         menu_canvas.pack(fill="both", expand=True)
         panel = tk.Frame(menu_canvas, bg=theme["surface"], bd=0)
-        panel.place(x=8, y=8, relwidth=1, width=-16)
+        panel.place(x=inset, y=inset, relwidth=1, width=-2 * inset)
 
         def execute(command):
             self.close_menu()
@@ -841,26 +869,51 @@ class DeskHint:
 
         for item in items:
             if item is None:
-                tk.Frame(panel, bg=theme["border"], height=1).pack(fill="x", padx=6, pady=4)
+                tk.Frame(panel, bg=theme["border"], height=1).pack(
+                    fill="x", padx=4 if tray else 6, pady=4)
                 continue
-            title, command, selected, choice = item
-            base = theme["chip"] if selected else theme["surface"]
-            ink = theme["accent_ink"] if selected else theme["text"]
-            button = tk.Button(panel, text=("✓   " if selected else "     ") + title,
-                               anchor="w", padx=8, pady=4 if above is not None else 6,
-                               bd=0, font=FONT_BODY, cursor="hand2",
-                               bg=base, fg=ink, activebackground=theme["pressed"],
+            if isinstance(item, MenuHeading):
+                heading = tk.Frame(panel, bg=theme["surface"])
+                heading.pack(fill="x", padx=11, pady=(4, 2))
+                tk.Label(heading, text=item.title, font=FONT_SMALL, bg=theme["surface"],
+                         fg=theme["muted"], padx=0, pady=0).pack(side="left")
+                if item.detail:
+                    tk.Label(heading, text=item.detail, font=FONT_SMALL, bg=theme["surface"],
+                             fg=theme["accent_ink"], padx=0, pady=0).pack(side="right")
+                continue
+            base, ink = theme["surface"], theme["text"]
+            if tray:
+                prefix = "  "
+            elif item.selected:
+                base, ink, prefix = theme["chip"], theme["accent_ink"], "✓   "
+            else:
+                prefix = "     "
+            button = tk.Button(panel, text=prefix + item.title,
+                               anchor="w", padx=10 if tray else 8,
+                               pady=row_padding,
+                               bd=0, font=FONT_TRAY if tray else FONT_BODY,
+                               cursor="arrow" if tray else "hand2",
+                               bg=base, fg=ink, activebackground=theme["hover" if tray else "pressed"],
                                activeforeground=ink, highlightthickness=1,
                                highlightbackground=base, highlightcolor=theme["focus"],
-                               command=lambda action=command: execute(action))
+                               command=lambda action=item.action: execute(action))
+            if tray and item.icon is not None:
+                icon_name = "check" if item.selected else item.icon
+                icon_ink = theme["accent_ink"] if item.selected else theme["muted"]
+                button.image = menu_icon(menu, icon_name, icon_ink)
+                button.configure(image=button.image, compound="left")
+                button.bind("<ButtonPress-1>",
+                            lambda _event, widget=button: widget.configure(activebackground=theme["pressed"]))
+                button.bind("<ButtonRelease-1>",
+                            lambda _event, widget=button: widget.configure(activebackground=theme["hover"]))
             button.pack(fill="x")
             button.bind("<Enter>", lambda _event, widget=button: widget.configure(bg=theme["hover"]))
             button.bind("<Leave>", lambda _event, widget=button, bg=base: widget.configure(bg=bg))
-            if choice is not None:
+            if item.preview is not None:
                 button.bind("<Enter>", lambda _event, widget=button: preview_choice(widget), add="+")
                 button.bind("<Leave>", lambda _event, widget=button: leave_preview(widget), add="+")
             button.bind("<Return>", lambda _event, widget=button: widget.invoke())
-            rows[button] = choice
+            rows[button] = item.preview
 
         def navigate(step):
             focused = menu.focus_get()
@@ -883,9 +936,9 @@ class DeskHint:
         if self.editing_text:
             menu.bind("<Button-3>", self.save_on_right_click)
         menu.update_idletasks()
-        height = panel.winfo_reqheight() + 16
+        height = panel.winfo_reqheight() + 2 * inset
         menu.geometry(f"{width}x{height}")
-        rounded(menu_canvas, 0, 0, width - 1, height - 1, RADIUS_POPUP,
+        rounded(menu_canvas, 0, 0, width - 1, height - 1, radius,
                 fill=theme["surface"], outline=theme["border"])
         x, anchor_y = position
         left, top, right, bottom = win_api.work_area(point=position)
@@ -893,14 +946,18 @@ class DeskHint:
             y = anchor_y + 6
         else:
             y = (anchor_y if above is None else above) - height - 6
-        x = max(left + 4, min(x, right - width - 4))
-        y = max(top + 4, min(y, bottom - height - 4))
+        margin = SHADOW_MARGIN if tray else SPACE[0]
+        x = max(left + margin, min(x, right - width - margin))
+        y = max(top + margin, min(y, bottom - height - margin))
+        initial_alpha = .72 if tray else .32
         if not self.reduce_motion:
-            menu.attributes("-alpha", .32)
+            menu.attributes("-alpha", initial_alpha)
         menu.deiconify()
         menu.update_idletasks()
         win_api.place_window(menu, x, y)
         win_api.make_overlay(menu, activate=True)
+        if tray:
+            menu.popup_shadow = PopupShadow(menu, x, y, width, height, radius, dark=theme["mode"] == "dark")
         menu.focus_force()
         if not self.reduce_motion:
             start = monotonic()
@@ -909,7 +966,7 @@ class DeskHint:
                 self.menu_timer = None
                 if self.menu is menu:
                     fraction = min(1, (monotonic() - start) * 1000 / POPUP_MS)
-                    menu.attributes("-alpha", 1 - .68 * (1 - fraction) ** 3)
+                    menu.attributes("-alpha", 1 - (1 - initial_alpha) * (1 - fraction) ** 3)
                     if fraction < 1:
                         self.menu_timer = self.root.after(16, animate)
 

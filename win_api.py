@@ -275,11 +275,14 @@ def make_overlay(widget, *, activate=False, topmost=True):
 
 def paint_layered(hwnd, x, y, size, pixels):
     """Position a small overlay and paint a premultiplied BGRA surface."""
+    width, height = (size, size) if isinstance(size, int) else size
+    if width <= 0 or height <= 0 or len(pixels) != width * height * 4:
+        return False
     dc = gdi32.CreateCompatibleDC(None)
     if not dc:
         return False
     # A top-down 32-bit DIB uses the same row order as the supplied pixels.
-    header = struct.pack("<IiiHHIIiiII", 40, size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
     bits = ctypes.c_void_p()
     bitmap = gdi32.CreateDIBSection(dc, header, 0, ctypes.byref(bits), None, 0)
     if not bitmap:
@@ -289,7 +292,7 @@ def paint_layered(hwnd, x, y, size, pixels):
     try:
         ctypes.memmove(bits, pixels, len(pixels))
         return bool(user32.UpdateLayeredWindow(
-            hwnd, None, ctypes.byref(wintypes.POINT(x, y)), ctypes.byref(wintypes.SIZE(size, size)),
+            hwnd, None, ctypes.byref(wintypes.POINT(x, y)), ctypes.byref(wintypes.SIZE(width, height)),
             dc, ctypes.byref(wintypes.POINT()), 0, b"\x00\x00\xff\x01", 2,
         ))
     finally:

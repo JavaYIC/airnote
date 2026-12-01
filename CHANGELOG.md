@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.13.0
+
+- 托盘右键菜单按用途分组，操作行更紧凑，加入图标、细分隔线和柔和阴影。
+- 浅色和深色菜单分别调整文字、边线与悬停颜色。
+
 ## v0.12.0
 
 - AirNote 的 EXE、窗口和 Windows 托盘图标换成「墨点精灵」。梅紫色软陶逗号与浮起的小圆点呼应桌面上的悬浮文字。

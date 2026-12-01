@@ -25,6 +25,10 @@ FONT_SMALL = ("Microsoft YaHei UI", -12)
 FONT_BODY = ("Microsoft YaHei UI", -14)
 FONT_TITLE = ("Microsoft YaHei UI", -18)
 FONT_FLOATING = ("Microsoft YaHei UI", -20)
+FONT_TRAY = ("Microsoft YaHei UI", -13)
+TRAY_MENU_WIDTH = 242
+TRAY_MENU_RADIUS = 12
+TRAY_MENU_INSET = 6
 DEFAULT_FONT_FAMILY = FONT_FLOATING[0]
 FONT_FAMILIES = {
     DEFAULT_FONT_FAMILY: "微软雅黑 UI",
