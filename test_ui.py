@@ -369,7 +369,7 @@ class WidgetTests(unittest.TestCase):
                 finally:
                     root.destroy()
 
-    def test_ascii_wave_moves_symbols_without_moving_the_window(self):
+    def test_ascii_wave_and_pointer_keep_the_window_fixed(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             original = {**initial_config(), "fallback": "AirNote 浮字", "theme": "paper",
@@ -384,9 +384,9 @@ class WidgetTests(unittest.TestCase):
                     hint = app.DeskHint(root)
                     hint.show_overlay()
 
-                    def wait_frame():
+                    def wait_frame(milliseconds=80):
                         tick = tk.BooleanVar(root)
-                        root.after(80, tick.set, True)
+                        root.after(milliseconds, tick.set, True)
                         root.wait_variable(tick)
 
                     def snapshot(canvas):
@@ -422,12 +422,45 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(load_config(config_path), original)
                     row.invoke()
                     hint.save_edit()
-                    assert_animated(hint.content)
-                    self.assertEqual(hint.content.text, original["fallback"])
+                    canvas = hint.content
+                    renderer = canvas.effect_renderers["ascii"]
+                    outside = (-100000, -100000)
+                    with patch.object(canvas, "winfo_pointerxy", return_value=outside) as mouse:
+                        assert_animated(canvas)
+                        geometry = root.geometry()
+                        self.assertEqual(canvas.text, original["fallback"])
+                        strips = [strip for band in renderer.strips.values() for strip in band]
+                        left = min(strips, key=lambda strip: strip.x)
+                        right = max(strips, key=lambda strip: strip.x)
+                        self.assertGreater(right.x - left.x, 2 * renderer.hover_radius)
+                        colors = {canvas.itemcget(strip.item, "fill") for strip in strips}
+                        self.assertGreaterEqual(len(colors), 6)
+
+                        def move_to(strip):
+                            mouse.return_value = (canvas.winfo_rootx() + round(strip.x - canvas.canvasx(0)),
+                                                  canvas.winfo_rooty() + round(strip.y - canvas.canvasy(0)))
+                            wait_frame()
+
+                        move_to(left)
+                        self.assertIn(left.item, canvas.find_withtag("ascii_hover"))
+                        self.assertNotIn(right.item, canvas.find_withtag("ascii_hover"))
+                        self.assertIn(canvas.itemcget(left.item, "text"), left.frames[2:])
+                        self.assertNotEqual(canvas.itemcget(left.item, "fill"),
+                                            renderer._ink(left.band, renderer.bands[left.band][0]))
+                        self.assertEqual(canvas.itemcget(right.item, "text"),
+                                         right.frames[int(right.band == renderer.scrambled_band)])
+                        move_to(right)
+                        self.assertIn(right.item, canvas.find_withtag("ascii_hover"))
+                        mouse.return_value = outside
+                        for _ in range(5):
+                            if not canvas.find_withtag("ascii_hover"):
+                                break
+                            wait_frame(100)
+                        self.assertFalse(canvas.find_withtag("ascii_hover"))
+                        self.assertEqual(root.geometry(), geometry)
 
                     hint.toggle_hidden()
                     root.update_idletasks()
-                    renderer = hint.content.effect_renderers["ascii"]
                     self.assertIsNone(renderer.job)
                     hint.show_overlay()
                     assert_animated(hint.content)

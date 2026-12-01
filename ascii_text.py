@@ -1,13 +1,14 @@
 """Render the note itself as a field of tiny typewriter symbols."""
 
 from functools import lru_cache
-from math import ceil, cos, sin, tau
+from math import ceil, cos, hypot, sin, tau
 from time import monotonic
 import tkinter.font as tkfont
+from typing import NamedTuple
 
+from ascii_palette import ascii_palette
 from glyph_bitmap import text_mask
 from text_effects import _wrapped_rows
-from themes import mix_color
 
 
 FRAME_MS = 34
@@ -17,14 +18,20 @@ WAVE_LIFT = 6
 WAVE_DRIFT = 2
 CELLS_PER_STRIP = 6
 ALTERNATE_SYMBOLS = str.maketrans(".:+x#", ",;=o@")
+HOVER_SYMBOLS = tuple(str.maketrans(".:+x#", symbols) for symbols in ("';*%@", "-;=X&", ",~+o$"))
+HOVER_HZ = 14
+HOVER_FADE = .74
+HOVER_TAIL = .055
 MAX_SAMPLE_PIXELS = 1_800_000
 MAX_ANIMATED_STRIPS = 1400
-INK = {
-    "light": ("#963e4c", "#a9662f"),
-    "dark": ("#ee8d91", "#ffd195"),
-}
-PALETTES = {mode: tuple(mix_color(start, end, level / 5) for level in range(6))
-            for mode, (start, end) in INK.items()}
+
+
+class SymbolStrip(NamedTuple):
+    item: int
+    band: int
+    x: float
+    y: float
+    frames: tuple[str, ...]
 
 
 @lru_cache(maxsize=192)
@@ -64,6 +71,8 @@ class AsciiText:
         self.bands = {}
         self.strips = {}
         self.scrambled_band = None
+        self.hovered = {}
+        self.hover_radius = 32
         self.strip_count = 0
         self.sample_budget = MAX_SAMPLE_PIXELS
         self.palette = ()
@@ -76,6 +85,8 @@ class AsciiText:
         self.bands.clear()
         self.strips.clear()
         self.scrambled_band = None
+        self.hovered.clear()
+        self.hover_radius = 32
         self.sample_budget = MAX_SAMPLE_PIXELS
         self.strip_count = 0
         self.start = monotonic()
@@ -93,11 +104,62 @@ class AsciiText:
     def _scramble(self, band):
         if band == self.scrambled_band:
             return
-        for item, original, _alternate in self.strips.get(self.scrambled_band, ()):
-            self.canvas.itemconfigure(item, text=original)
-        for item, _original, alternate in self.strips.get(band, ()):
-            self.canvas.itemconfigure(item, text=alternate)
+        for previous, frame in ((self.scrambled_band, 0), (band, 1)):
+            for strip in self.strips.get(previous, ()):
+                if strip not in self.hovered:
+                    self.canvas.itemconfigure(strip.item, text=strip.frames[frame])
         self.scrambled_band = band
+
+    def _ink(self, band, level):
+        return self.palette[(2 * band) % LIGHT_BANDS][level]
+
+    def _near_cursor(self):
+        # The transparent canvas can miss motion events between characters.
+        pointer_x, pointer_y = self.canvas.winfo_pointerxy()
+        local_x = pointer_x - self.canvas.winfo_rootx()
+        local_y = pointer_y - self.canvas.winfo_rooty()
+        if not (0 <= local_x < self.canvas.winfo_width() and 0 <= local_y < self.canvas.winfo_height()):
+            return {}
+        x, y = self.canvas.canvasx(local_x), self.canvas.canvasy(local_y)
+        radius = self.hover_radius
+        near = {}
+        for band, (_level, offset_x, offset_y) in self.bands.items():
+            for strip in self.strips[band]:
+                dx, dy = strip.x + offset_x - x, strip.y + offset_y - y
+                if abs(dx) < radius and abs(dy) < radius:
+                    falloff = 1 - hypot(dx, dy) / radius
+                    if falloff > 0:
+                        near[strip] = falloff * falloff * (3 - 2 * falloff)
+        return near
+
+    def _pointer_frame(self, elapsed):
+        near = self._near_cursor()
+        tick = int(elapsed * HOVER_HZ)
+        for strip, (previous, _level, _frame) in self.hovered.items():
+            amount = max(near.get(strip, 0), previous * HOVER_FADE)
+            if amount >= HOVER_TAIL:
+                near[strip] = amount
+            else:
+                self.canvas.dtag(strip.item, "ascii_hover")
+                idle = int(strip.band == self.scrambled_band)
+                level = self.bands[strip.band][0]
+                self.canvas.itemconfigure(strip.item, text=strip.frames[idle], fill=self._ink(strip.band, level))
+
+        next_hovered = {}
+        for strip, amount in near.items():
+            if amount < HOVER_TAIL:
+                continue
+            base = self.bands[strip.band][0]
+            level = base + round((8 - base) * amount)
+            idle = int(strip.band == self.scrambled_band)
+            frame = 2 + (tick + strip.item) % len(HOVER_SYMBOLS) if amount >= .25 else idle
+            previous = self.hovered.get(strip)
+            if previous is None:
+                self.canvas.addtag_withtag("ascii_hover", strip.item)
+            if previous is None or previous[1:] != (level, frame):
+                self.canvas.itemconfigure(strip.item, text=strip.frames[frame], fill=self._ink(strip.band, level))
+            next_hovered[strip] = amount, level, frame
+        self.hovered = next_hovered
 
     def _draw_frame(self):
         self.job = None
@@ -115,17 +177,20 @@ class AsciiText:
             if (x, y) != (last_x, last_y):
                 self.canvas.move(tag, x - last_x, y - last_y)
             if level != last_level:
-                self.canvas.itemconfigure(tag, fill=self.palette[level])
+                self.canvas.itemconfigure(f"{tag}&&!ascii_hover", fill=self._ink(band, level))
             self.bands[band] = (level, x, y)
         self._scramble(int(phase))
+        self._pointer_frame(elapsed)
         self.resume()
 
     def set_theme(self, theme):
-        palette = PALETTES[theme["mode"]]
+        palette = ascii_palette(theme["mode"])
         if palette != self.palette:
             self.palette = palette
             for band, (level, _x, _y) in self.bands.items():
-                self.canvas.itemconfigure(f"ascii_band_{band}", fill=palette[level])
+                self.canvas.itemconfigure(f"ascii_band_{band}&&!ascii_hover", fill=self._ink(band, level))
+            for strip, (_strength, level, _frame) in self.hovered.items():
+                self.canvas.itemconfigure(strip.item, fill=self._ink(strip.band, level))
         self.canvas.itemconfigure("ascii_fallback", fill=theme["text"])
 
     def _layout_font(self, font):
@@ -152,9 +217,13 @@ class AsciiText:
                     band = (left // (self.column_pitch * CELLS_PER_STRIP) + top // 20) % LIGHT_BANDS
                     level, _dx, _dy = self.bands.setdefault(band, (_light_level(band, 0), 0, 0))
                     item = self.canvas.create_text(left, top, text=strip, font=self.symbol_font,
-                                                   fill=self.palette[level], anchor="nw",
+                                                   fill=self._ink(band, level), anchor="nw",
                                                    tags=("ascii_text", f"ascii_band_{band}"))
-                    self.strips.setdefault(band, []).append((item, strip, strip.translate(ALTERNATE_SYMBOLS)))
+                    frames = (strip, strip.translate(ALTERNATE_SYMBOLS),
+                              *(strip.translate(chars) for chars in HOVER_SYMBOLS))
+                    first_column = len(strip) - len(strip.lstrip())
+                    center = left + (first_column + len(strip)) * self.column_pitch / 2
+                    self.strips.setdefault(band, []).append(SymbolStrip(item, band, center, top + 2, frames))
                     self.strip_count += 1
                     right = max(right, left + len(strip) * self.column_pitch)
         return right
@@ -175,6 +244,7 @@ class AsciiText:
             return self._plain(text, x, y, width, font, theme["text"])
         self.sample_budget -= estimate
         self.set_theme(theme)
+        self.hover_radius = max(self.hover_radius, min(58, round(size * .85)))
         top, right = y, x
         symbol_x = x + WAVE_DRIFT
         line_height = layout_font.metrics("linespace") + 4 + 2 * WAVE_LIFT

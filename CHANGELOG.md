@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.16.0
+
+- 鼠标划过桌面 ASCII 文字时，光标附近的符号和颜色会变化，移开后逐渐恢复。
+- 丰富 ASCII 波浪的配色，为浅色和深色主题分别调整颜色。
+
 ## v0.15.0
 
 - 「ASCII 字符文字」增加连续的波浪位移和字符变化。桌面悬浮和样式悬停预览都会播放，关闭 Windows 动画效果后显示静态字形。
