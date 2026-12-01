@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 from time import monotonic
+from typing import Callable, NamedTuple
 import tkinter as tk
 from tkinter import messagebox, ttk
 import winsound
@@ -33,6 +34,13 @@ WIDGET_NAMES = dict(zip(WIDGET_KINDS, ("倒计时", "自定义文字", "番茄�
 PHASE_NAMES = {"countdown": "倒计时", "focus": "专注", "short_break": "短休", "long_break": "长休"}
 
 
+class MenuItem(NamedTuple):
+    title: str
+    action: Callable[[], None]
+    selected: bool = False
+    preview: tuple[str, str] | None = None
+
+
 class DeskHint:
     def __init__(self, root):
         self.root = root
@@ -53,6 +61,8 @@ class DeskHint:
         self.hidden = self.editing = False
         self.menu = None
         self.format_bar = None
+        self.preview_canvas = None
+        self.preview_origin = None
         self.menu_timer = self.theme_timer = self.notice_timer = None
         self.drag = None
         self.position = self.config.get("position")
@@ -555,17 +565,57 @@ class DeskHint:
         else:
             selected = self.edit_scale.get()
             options = ((scale, f"{scale:.0%}") for scale in EDIT_SCALES)
-        items = tuple((label, lambda value=key: self.set_inline_option(kind, value), key == selected)
+        items = tuple(MenuItem(label, lambda value=key: self.set_inline_option(kind, value),
+                               key == selected, (kind, key) if kind != "size" else None)
                       for key, label in options)
         if kind == "style":
             items += (None,) + tuple(
-                (label, lambda value=effect: self.set_inline_option("effect", value),
-                 effect == self.edit_effect)
+                MenuItem(label, lambda value=effect: self.set_inline_option("effect", value),
+                         effect == self.edit_effect, ("effect", effect))
                 for effect, label in TEXT_EFFECT_NAMES.items()
             )
         top = anchor.winfo_rooty()
         self.show_menu(items, (anchor.winfo_rootx(), top + anchor.winfo_height()),
                        above=top, width=132 if kind == "size" else 168)
+
+    def show_inline_preview(self, kind, value):
+        """Render the draft with the hovered candidate while the menu keeps focus."""
+        font = value if kind == "font" else self.edit_font
+        effect = value if kind == "effect" else self.edit_effect
+        theme = get_theme(value if kind == "style" else self.styles[self.style_picker.current()])
+        if self.preview_origin is None:
+            self.preview_origin = (win_api.window_position(self.root), self.overlay_width(),
+                                   self.overlay_height(), self.editor.yview()[0])
+        (x, y), edit_width, edit_height, scroll = self.preview_origin
+        if self.preview_canvas is None:
+            self.preview_canvas = HintList(self.root, theme, transparent=True)
+        canvas = self.preview_canvas
+        pad = self.content.right_padding(4) - canvas.right_padding(4)
+        canvas.set_theme(theme)
+        canvas.set_view(self.content.layout_width - pad, self.max_content)
+        canvas.set_scale(self.edit_scale.get())
+        canvas.set_font_family(font)
+        canvas.set_text_effect(effect, animate=not self.reduce_motion)
+        height = max(edit_height, canvas.render(self.editor.get("1.0", "end-1c"), plain=True))
+        width = max(edit_width, canvas.fitted_width + pad)
+        if self.format_bar.winfo_rooty() >= y + edit_height:
+            y = min(y, self.format_bar.winfo_rooty() - height - InlineTools.GAP)
+        x, y = win_api.clamp_window(self.root, x, y, width, height, margin=4, anchored=True)
+        self.root.geometry(f"{width}x{height}")
+        win_api.place_window(self.root, x, y)
+        canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        tk.Misc.tkraise(canvas)
+        canvas.yview_moveto(scroll)
+
+    def clear_inline_preview(self):
+        if self.preview_origin is None:
+            return
+        (x, y), width, height, scroll = self.preview_origin
+        self.preview_origin = None
+        self.preview_canvas.place_forget()
+        self.root.geometry(f"{width}x{height}")
+        win_api.place_window(self.root, x, y)
+        self.editor.yview_moveto(scroll)
 
     def set_inline_option(self, kind, value):
         if kind == "font":
@@ -659,6 +709,7 @@ class DeskHint:
     def save_edit(self, *, reset_timer=False):
         if not self.editing:
             return
+        self.close_menu()
         previous = self.config
         updated = copy.deepcopy(previous)
         timer = self.timers.get(self.widget)
@@ -733,16 +784,17 @@ class DeskHint:
             self.close_menu()
             return
         if choose_widget:
-            items = tuple((label, lambda key=kind: self.change_widget(key), self.widget == kind)
+            items = tuple(MenuItem(label, lambda key=kind: self.change_widget(key), self.widget == kind)
                           for kind, label in WIDGET_NAMES.items())
         else:
-            items = (("编辑组件", self.begin_edit, False), ("窗口置顶", self.toggle_pin, self.topmost), None)
+            items = (MenuItem("编辑组件", self.begin_edit), MenuItem("窗口置顶", self.toggle_pin, self.topmost), None)
             if self.widget == "text":
-                items += (("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed"),
-                          ("跟随应用", lambda: self.change_mode("application"), self.mode == "application"), None)
-            items += (("设置…", self.open_settings, False), None,
-                      ("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden, False),
-                      ("退出", self.quit, False))
+                items += (MenuItem("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed"),
+                          MenuItem("跟随应用", lambda: self.change_mode("application"), self.mode == "application"),
+                          None)
+            items += (MenuItem("设置…", self.open_settings), None,
+                      MenuItem("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden),
+                      MenuItem("退出", self.quit))
         if position is None:
             position = ((event.x_root, event.y_root) if event else
                         (self.root.winfo_rootx() + 8, self.root.winfo_rooty() + 24))
@@ -764,12 +816,34 @@ class DeskHint:
             self.close_menu()
             command()
 
-        rows = []
+        rows = {}
+        preview_row = None
+
+        def preview_choice(widget):
+            nonlocal preview_row
+            if self.menu is not menu or preview_row is widget:
+                return
+            preview_row = widget
+            choice = rows[widget]
+            if choice is not None:
+                self.show_inline_preview(*choice)
+
+        def leave_preview(widget):
+            # An adjacent row can take over this preview before idle.
+            def restore():
+                nonlocal preview_row
+                if self.menu is menu and preview_row is widget:
+                    preview_row = None
+                    self.clear_inline_preview()
+
+            if preview_row is widget:
+                self.root.after_idle(restore)
+
         for item in items:
             if item is None:
                 tk.Frame(panel, bg=theme["border"], height=1).pack(fill="x", padx=6, pady=4)
                 continue
-            title, command, selected = item
+            title, command, selected, choice = item
             base = theme["chip"] if selected else theme["surface"]
             ink = theme["accent_ink"] if selected else theme["text"]
             button = tk.Button(panel, text=("✓   " if selected else "     ") + title,
@@ -782,14 +856,21 @@ class DeskHint:
             button.pack(fill="x")
             button.bind("<Enter>", lambda _event, widget=button: widget.configure(bg=theme["hover"]))
             button.bind("<Leave>", lambda _event, widget=button, bg=base: widget.configure(bg=bg))
+            if choice is not None:
+                button.bind("<Enter>", lambda _event, widget=button: preview_choice(widget), add="+")
+                button.bind("<Leave>", lambda _event, widget=button: leave_preview(widget), add="+")
             button.bind("<Return>", lambda _event, widget=button: widget.invoke())
-            rows.append(button)
+            rows[button] = choice
 
         def navigate(step):
             focused = menu.focus_get()
-            index = rows.index(focused) if focused in rows else (-1 if step > 0 else 0)
-            rows[(index + step) % len(rows)].focus_set()
+            index = buttons.index(focused) if focused in rows else (-1 if step > 0 else 0)
+            target = buttons[(index + step) % len(buttons)]
+            target.focus_set()
+            preview_choice(target)
             return "break"
+
+        buttons = list(rows)
 
         def close_unfocused():
             if self.menu is menu and menu.focus_displayof() not in (menu, *rows):
@@ -840,6 +921,7 @@ class DeskHint:
             self.menu_timer = None
         if self.menu:
             menu, self.menu = self.menu, None
+            self.clear_inline_preview()
             menu.destroy()
             if self.editing and restore_focus:
                 self.focus_editor()

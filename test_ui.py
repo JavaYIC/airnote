@@ -12,7 +12,7 @@ import app
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
-from themes import DEFAULT_FONT_FAMILY, font_options
+from themes import DEFAULT_FONT_FAMILY, font_options, get_theme, resolve_font_family
 from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
 
 
@@ -343,6 +343,111 @@ class WidgetTests(unittest.TestCase):
                     hint.change_widget("countdown")
                     self.assertEqual(hint.display_text, "05:00")
                     self.assertEqual(len(hint.content.find_withtag("clock")), 1)
+                finally:
+                    root.destroy()
+
+    def test_inline_format_hover_previews_without_committing_or_editing_draft(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            original = {**initial_config(), "fallback": "原来的桌面文字", "theme": "paper",
+                        "position": [180, 120]}
+            save_config(config_path, original)
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=False)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    hint.begin_edit()
+                    draft = "临时草稿 BOOM！"
+                    hint.editor.delete("1.0", "end")
+                    hint.editor.insert("1.0", draft)
+                    hint.editor.mark_set("insert", "1.2")
+                    hint.editor.tag_add("sel", "1.1", "1.3")
+                    root.update_idletasks()
+                    initial_family = hint.edit_font
+                    initial_position = hint.position
+
+                    def open_menu(kind):
+                        hint.format_bar.buttons[kind].invoke()
+                        root.update()
+
+                    def row(label):
+                        return next(widget for widget in descendants(hint.menu)
+                                    if isinstance(widget, tk.Button)
+                                    and widget.cget("text").strip("✓ ") == label)
+
+                    def assert_editor_unchanged():
+                        self.assertEqual(hint.editor.get("1.0", "end-1c"), draft)
+                        self.assertEqual(hint.editor.index("insert"), "1.2")
+                        self.assertEqual(tuple(map(str, hint.editor.tag_ranges("sel"))), ("1.1", "1.3"))
+                        self.assertEqual(hint.position, initial_position)
+                        self.assertEqual(load_config(config_path), original)
+
+                    fonts = font_options(root)
+                    candidate = next((family for family in fonts if family != initial_family), initial_family)
+                    open_menu("font")
+                    font_row = row(fonts[candidate])
+                    font_row.event_generate("<Enter>")
+                    root.update_idletasks()
+                    preview = hint.preview_canvas
+                    self.assertTrue(preview.winfo_ismapped())
+                    self.assertEqual(preview.text, draft)
+                    self.assertEqual(preview.font.cget("family"), resolve_font_family(root, candidate))
+                    self.assertEqual(hint.edit_font, initial_family)
+                    assert_editor_unchanged()
+                    font_row.event_generate("<Leave>")
+                    root.update_idletasks()
+                    self.assertIsNone(hint.preview_origin)
+                    self.assertFalse(preview.winfo_ismapped())
+                    self.assertTrue(hint.editor.winfo_ismapped())
+                    hint.close_menu()
+
+                    open_menu("style")
+                    slate = row(get_theme("slate")["name"])
+                    comic = row("漫画风格文字")
+                    jelly = row("果冻拉伸文字")
+                    slate.event_generate("<Enter>")
+                    root.update_idletasks()
+                    self.assertEqual(preview.theme, get_theme("slate"))
+                    self.assertEqual(hint.visual_theme, get_theme("paper"))
+                    slate.event_generate("<Leave>")
+                    comic.event_generate("<Enter>")
+                    root.update_idletasks()
+                    self.assertTrue(preview.find_withtag("comic_text"))
+                    self.assertEqual(preview.theme, get_theme("paper"))
+                    comic.event_generate("<Leave>")
+                    jelly.event_generate("<Enter>")
+                    root.update_idletasks()
+                    self.assertTrue(preview.find_withtag("jelly_text"))
+                    self.assertFalse(preview.find_withtag("comic_text"))
+                    self.assertEqual(hint.edit_effect, "plain")
+                    assert_editor_unchanged()
+                    hint.close_menu()
+                    root.update_idletasks()
+                    self.assertIsNone(hint.preview_origin)
+                    self.assertTrue(hint.editor.winfo_ismapped())
+                    assert_editor_unchanged()
+
+                    open_menu("style")
+                    comic = row("漫画风格文字")
+                    comic.event_generate("<Enter>")
+                    comic.invoke()
+                    self.assertEqual(hint.edit_effect, "comic")
+                    self.assertIsNone(hint.preview_origin)
+                    assert_editor_unchanged()
+                    open_menu("style")
+                    row("果冻拉伸文字").event_generate("<Enter>")
+                    hint.menu.event_generate("<Button-3>", x=2, y=2)
+                    root.update_idletasks()
+                    self.assertFalse(hint.editing)
+                    self.assertIsNone(hint.preview_origin)
+                    saved = load_config(config_path)
+                    self.assertEqual(saved["fallback"], draft)
+                    self.assertEqual(saved["theme"], "paper")
+                    self.assertEqual(saved["text_effect"], "comic")
                 finally:
                     root.destroy()
 

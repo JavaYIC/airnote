@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.11.0
+
+- 悬停在字体或样式选项上，桌面文字会实时预览。移开鼠标后恢复当前选项。
+- 点击选项后应用到本次编辑，右键点击文字或点「完成」即可保存。
+
 ## v0.10.0
 
 - 自定义文字的「样式」菜单新增两种透明底文字效果。
