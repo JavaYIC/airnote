@@ -12,7 +12,7 @@ import app
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
-from themes import DEFAULT_FONT_FAMILY, font_options, get_theme, resolve_font_family
+from themes import DEFAULT_FONT_FAMILY, TEXT_EFFECT_NAMES, font_options, get_theme, resolve_font_family
 from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
 
 
@@ -244,6 +244,7 @@ class WidgetTests(unittest.TestCase):
     def test_inline_edit_saves_plain_text_and_freezes_the_active_binding(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
+            save_config(config_path, {**initial_config(), "theme": "paper"})
             with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
                 root = tk.Tk()
                 root.withdraw()
@@ -258,14 +259,19 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(root.pack_slaves(), [hint.editor])
                     self.assertEqual(hint.editor.cget("font"), str(hint.content.font))
                     bar = hint.format_bar
+                    self.assertEqual(set(bar.buttons), {"font", "style"})
                     fonts = font_options(root)
                     family = next((name for name in fonts if name != DEFAULT_FONT_FAMILY), DEFAULT_FONT_FAMILY)
-                    for kind, choice in (("font", fonts[family]), ("style", "纸白"), ("size", "125%")):
-                        bar.buttons[kind].invoke()
-                        item = next(widget for widget in descendants(hint.menu)
-                                    if isinstance(widget, tk.Button) and widget.cget("text").strip().endswith(choice))
-                        item.invoke()
-                        self.assertIsNone(hint.menu)
+                    bar.buttons["font"].invoke()
+                    item = next(widget for widget in descendants(hint.menu)
+                                if isinstance(widget, tk.Button) and widget.cget("text").strip().endswith(fonts[family]))
+                    item.invoke()
+                    self.assertIsNone(hint.menu)
+                    root.update()
+                    hint.editor.event_generate("<Control-MouseWheel>", delta=480)
+                    bar.buttons["style"].event_generate("<Control-MouseWheel>", delta=120)
+                    self.assertEqual(hint.edit_scale.get(), 1.25)
+                    self.assertEqual(load_config(config_path)["widget_scale"], 1.0)
                     hint.editor.delete("1.0", "end")
                     hint.editor.insert("1.0", plain)
                     hint.save_on_right_click(None)
@@ -279,11 +285,21 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(saved["widget_scale"], 1.25)
                     self.assertTrue(hint.content.plain)
                     self.assertEqual(hint.content.text, plain)
+                    root.update()
+                    hint.content.event_generate("<MouseWheel>", delta=120)
+                    hint.content.event_generate("<Control-MouseWheel>", delta=60)
+                    self.assertEqual(hint.widget_scale, 1.25)
+                    hint.content.event_generate("<Control-MouseWheel>", delta=60)
+                    self.assertEqual(hint.widget_scale, 1.30)
+                    self.assertEqual(load_config(config_path)["widget_scale"], 1.30)
                     hint.begin_edit()
+                    root.update()
                     hint.editor.delete("1.0", "end")
-                    hint.set_inline_option("style", "slate")
+                    hint.editor.event_generate("<Control-MouseWheel>", delta=-120)
+                    self.assertEqual(hint.edit_scale.get(), 1.25)
                     hint.finish_edit()
                     self.assertEqual(load_config(config_path)["fallback"], plain)
+                    self.assertEqual(load_config(config_path)["widget_scale"], 1.30)
                     self.assertEqual(hint.visual_theme["name"], "纸白")
 
                     hint.current = {"process": "anki.exe", "path": r"C:\Anki\anki.exe"}
@@ -324,13 +340,16 @@ class WidgetTests(unittest.TestCase):
                 try:
                     hint = app.DeskHint(root)
                     hint.show_overlay()
-                    for effect, label in (("comic", "漫画风格文字"), ("jelly", "果冻拉伸文字")):
+                    self.assertEqual(set(TEXT_EFFECT_NAMES), {"comic", "jelly", "ascii", "tech"})
+                    for effect, label in TEXT_EFFECT_NAMES.items():
                         hint.begin_edit()
                         hint.format_bar.buttons["style"].invoke()
-                        choice = next(widget for widget in descendants(hint.menu)
-                                      if isinstance(widget, tk.Button) and widget.cget("text").strip().endswith(label))
-                        choice.invoke()
-                        self.assertTrue(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
+                        choices = {widget.cget("text").strip("✓ "): widget for widget in descendants(hint.menu)
+                                   if isinstance(widget, tk.Button)}
+                        self.assertEqual(set(choices), set(TEXT_EFFECT_NAMES.values()))
+                        choices[label].invoke()
+                        if effect in ("comic", "jelly"):
+                            self.assertTrue(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
                         self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
                         self.assertIsNotNone(hint.format_bar)
                         hint.save_on_right_click(None)
@@ -343,7 +362,7 @@ class WidgetTests(unittest.TestCase):
                     hint.set_inline_option("effect", "plain")
                     self.assertFalse(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
                     hint.finish_edit()
-                    self.assertEqual(load_config(config_path)["text_effect"], "jelly")
+                    self.assertEqual(load_config(config_path)["text_effect"], "tech")
                     hint.change_widget("countdown")
                     self.assertEqual(hint.display_text, "05:00")
                     self.assertEqual(len(hint.content.find_withtag("clock")), 1)
@@ -410,22 +429,17 @@ class WidgetTests(unittest.TestCase):
                     hint.close_menu()
 
                     open_menu("style")
-                    slate = row(get_theme("slate")["name"])
-                    comic = row("漫画风格文字")
-                    jelly = row("果冻拉伸文字")
-                    slate.event_generate("<Enter>")
-                    root.update_idletasks()
-                    self.assertEqual(preview.theme, get_theme("slate"))
-                    self.assertEqual(hint.visual_theme, get_theme("paper"))
-                    slate.event_generate("<Leave>")
-                    comic.event_generate("<Enter>")
-                    root.update_idletasks()
-                    self.assertTrue(preview.find_withtag("comic_text"))
-                    self.assertEqual(preview.theme, get_theme("paper"))
-                    comic.event_generate("<Leave>")
-                    jelly.event_generate("<Enter>")
-                    root.update_idletasks()
-                    self.assertTrue(preview.find_withtag("jelly_text"))
+                    for effect in ("comic", "jelly", "ascii", "tech"):
+                        item = row(TEXT_EFFECT_NAMES[effect])
+                        item.event_generate("<Enter>")
+                        root.update_idletasks()
+                        self.assertEqual(preview.text_effect, effect)
+                        self.assertEqual(preview.theme, get_theme("paper"))
+                        if effect == "tech":
+                            self.assertTrue(preview.effect_renderers[effect].glyphs)
+                        else:
+                            self.assertTrue(preview.find_withtag(f"{effect}_text"))
+                        item.event_generate("<Leave>")
                     self.assertFalse(preview.find_withtag("comic_text"))
                     self.assertEqual(hint.edit_effect, "plain")
                     assert_editor_unchanged()

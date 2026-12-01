@@ -3,10 +3,12 @@ import re
 import tkinter as tk
 import tkinter.font as tkfont
 
+from ascii_text import AsciiText
 from comic_text import draw_comic_text
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
-from text_effects import JellyText, supports_jelly
-from themes import FONT_BODY, FONT_FLOATING, get_theme, resolve_font_family
+from tech_text import TechText
+from text_effects import JellyText, supports_glyph_effect
+from themes import FONT_BODY, FONT_FLOATING, get_theme, normalize_text_effect, resolve_font_family
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
@@ -69,14 +71,26 @@ class HintList(tk.Canvas):
         self.content_height = 1
         self.text_effect = "plain"
         self.jelly = JellyText(self)
+        self.effect_renderers = {"jelly": self.jelly, "ascii": AsciiText(self), "tech": TechText(self)}
+        self.animate_effect = True
         self.bind("<MouseWheel>", self._scroll)
-        self.bind("<Map>", lambda _event: self.jelly.resume())
+        self.bind("<Map>", lambda _event: self.resume_effect())
         self.bind("<Unmap>", self._unmap)
-        self.bind("<Destroy>", lambda _event: self.jelly.clear())
+        self.bind("<Destroy>", lambda _event: self.clear_effects())
 
     def _unmap(self, _event):
-        self.jelly.stop()
+        for effect in self.effect_renderers.values():
+            effect.stop()
         self.update_gear_at(None, None)
+
+    def resume_effect(self):
+        renderer = self.effect_renderers.get(self.text_effect)
+        if renderer:
+            renderer.resume()
+
+    def clear_effects(self):
+        for renderer in self.effect_renderers.values():
+            renderer.clear()
 
     def _scroll(self, event):
         if event.delta:
@@ -147,12 +161,14 @@ class HintList(tk.Canvas):
 
     def set_text_effect(self, effect, *, animate=True):
         """Apply the selected glyph effect without changing the authored text."""
-        if effect not in ("plain", "jelly", "comic"):
-            effect = "plain"
-        if effect == self.text_effect and animate == self.jelly.animated:
+        effect = normalize_text_effect(effect)
+        if effect == self.text_effect and animate == self.animate_effect:
             return min(self.content_height, self.max_height)
         self.text_effect = effect
-        self.jelly.animated = animate
+        self.animate_effect = animate
+        renderer = self.effect_renderers.get(effect)
+        if renderer:
+            renderer.animated = animate
         return self._reflow()
 
     def _reflow(self):
@@ -172,8 +188,9 @@ class HintList(tk.Canvas):
         return self.layout_width - self.right_padding(padding)
 
     def _draw_note_text(self, x, y, text, width, font, role, effect):
-        if effect == "jelly":
-            return self.jelly.draw(text, x, y, width, font)
+        renderer = self.effect_renderers.get(effect)
+        if renderer:
+            return renderer.draw(text, x, y, width, font, self.theme)
         if effect == "comic":
             item = draw_comic_text(self, x, y, text=text, font=font, width=width)
             return self.bbox(item)[3]
@@ -185,7 +202,7 @@ class HintList(tk.Canvas):
         self.text = text
         self.plain = plain
         self.timer_content = self.timer_layout = None
-        self.jelly.clear()
+        self.clear_effects()
         self.delete("all")
         width = self.layout_width
         has_text = bool(text.strip())
@@ -195,7 +212,7 @@ class HintList(tk.Canvas):
         min_height = 1 if self.transparent else 102
         left, right = padding, self.content_right(padding)
         effect = self.text_effect if self.transparent and has_text else "plain"
-        if effect == "jelly" and not supports_jelly(text):
+        if effect in self.effect_renderers and not supports_glyph_effect(text):
             effect = "plain"
         if plain:
             value = text if has_text else "便签为空，点击编辑添加文字。"
@@ -239,7 +256,7 @@ class HintList(tk.Canvas):
             self.itemconfigure("clock", text=clock)
             return min(self.content_height, self.max_height)
         self.timer_layout = layout
-        self.jelly.clear()
+        self.clear_effects()
         self.delete("all")
         padding = 4 if self.transparent else 16
         available = self.content_right(padding) - padding
@@ -278,5 +295,5 @@ class HintList(tk.Canvas):
         self.configure(width=self.fitted_width, height=visible,
                        scrollregion=(0, 0, self.fitted_width, total))
         self.yview_moveto(0)
-        self.jelly.resume()
+        self.resume_effect()
         return visible

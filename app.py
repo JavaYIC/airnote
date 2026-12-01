@@ -16,7 +16,7 @@ from model import (MAX_FOCUS_ROUNDS, MAX_SCALE, MAX_TIMER_SECONDS, MIN_SCALE, WI
 from overlay import GAP, TEXT_KEY, WIDTH, HintList, rounded
 from popup_shadow import PopupShadow, SHADOW_MARGIN
 from settings import SettingsWindow, configure_styles
-from text_effects import glyph_clusters, jelly_color, supports_jelly
+from text_effects import glyph_clusters, jelly_color, supports_glyph_effect
 from themes import (DEFAULT_TEXT_EFFECT, DEFAULT_THEME, FONT_BODY, FONT_SMALL, FONT_TRAY, MOTION_MS,
                     POPUP_MS, RADIUS_POPUP, SPACE, TEXT_EFFECT_NAMES, THEMES,
                     TRAY_MENU_INSET, TRAY_MENU_RADIUS, TRAY_MENU_WIDTH,
@@ -32,7 +32,8 @@ ICON = Path(__file__).resolve().parent / "assets" / "airnote.ico"
 EDITOR_CHROME = 116
 POPUP_WIDTH = 214
 TIMER_WIDTH = 248
-EDIT_SCALES = (.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+WHEEL_DELTA = 120
+WHEEL_SCALE_STEP = .05
 WIDGET_NAMES = dict(zip(WIDGET_KINDS, ("倒计时", "自定义文字", "番茄钟")))
 PHASE_NAMES = {"countdown": "倒计时", "focus": "专注", "short_break": "短休", "long_break": "长休"}
 
@@ -74,6 +75,7 @@ class DeskHint:
         self.preview_origin = None
         self.menu_timer = self.theme_timer = self.notice_timer = None
         self.drag = None
+        self.wheel_remainder = 0
         self.position = self.config.get("position")
         self.width = self.preferred_width()
         self.monitor_width = WIDTH * 2
@@ -100,6 +102,7 @@ class DeskHint:
         self.content.set_gear(lambda _event: self.begin_edit())
         self.content.bind("<ButtonRelease-1>", self.activate_content)
         self.content.bind("<Button-3>", self.toggle_menu)
+        self.content.bind("<Control-MouseWheel>", self.zoom_with_wheel)
 
         self.edit_panel = tk.Frame(root, bd=0, padx=12, pady=8)
         self.header = tk.Frame(self.edit_panel, bd=0)
@@ -123,7 +126,7 @@ class DeskHint:
                                      variable=self.edit_scale, command=self.preview_edit_size,
                                      style="Desk.Horizontal.TScale")
         self.scale_slider.pack(side="left")
-        self.style_label = tk.Label(self.edit_tools, text="样式", bd=0, font=FONT_SMALL)
+        self.style_label = tk.Label(self.edit_tools, text="主题", bd=0, font=FONT_SMALL)
         self.styles = tuple(THEMES)
         self.style_picker = ttk.Combobox(self.edit_tools, state="readonly", width=8,
                                         values=tuple(THEMES[key]["name"] for key in self.styles))
@@ -145,6 +148,7 @@ class DeskHint:
         self.effect_tags = set()
         self.editor.bind("<<Modified>>", self.inline_text_modified)
         self.editor.bind("<Control-Return>", lambda _event: self.save_edit() or "break")
+        self.editor.bind("<Control-MouseWheel>", self.zoom_with_wheel)
         self.timer_panel = tk.Frame(self.edit_panel, bd=0)
         self.timer_fields = {}
         self.timer_first_field = None
@@ -237,7 +241,7 @@ class DeskHint:
         self.fit_monitor(*self.position, repaint=True)
         win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
 
-    def fit_monitor(self, x, y, *, repaint=False):
+    def fit_monitor(self, x, y, *, repaint=False, anchored=False):
         left, top, right, bottom = win_api.work_area(point=(x, y))
         self.monitor_width = max(200, right - left - 16)
         width = min(self.preferred_width(), self.monitor_width)
@@ -254,7 +258,8 @@ class DeskHint:
                 self.content.yview_moveto(scroll)
         else:
             self.resize_overlay()
-        self.position = win_api.clamp_window(self.root, x, y, self.overlay_width(), self.overlay_height(), margin=4)
+        self.position = win_api.clamp_window(self.root, x, y, self.overlay_width(), self.overlay_height(),
+                                             margin=4, anchored=anchored)
         win_api.place_window(self.root, *self.position)
         self.follow_format_bar(*self.position)
 
@@ -275,14 +280,48 @@ class DeskHint:
         if not self.root.winfo_ismapped():
             return
         if self.position is not None:
-            self.position = win_api.clamp_window(self.root, *self.position, width, height, margin=4,
-                                                 anchored=self.editing_text)
+            self.position = win_api.clamp_window(self.root, *self.position, width, height, margin=4, anchored=True)
             win_api.place_window(self.root, *self.position)
             self.follow_format_bar(*self.position)
 
     def follow_format_bar(self, x, y):
         if self.format_bar is not None and not self.hidden and self.root.winfo_ismapped():
             self.format_bar.follow(x, y, self.overlay_width(), self.overlay_height())
+
+    def zoom_with_wheel(self, event):
+        self.wheel_remainder += event.delta
+        steps, remainder = divmod(abs(self.wheel_remainder), WHEEL_DELTA)
+        direction = -1 if self.wheel_remainder < 0 else 1
+        self.wheel_remainder = direction * remainder
+        if not steps:
+            return "break"
+        current = self.edit_scale.get() if self.editing else self.widget_scale
+        scale = round(max(MIN_SCALE, min(MAX_SCALE, current + direction * steps * WHEEL_SCALE_STEP)), 2)
+        if scale == current:
+            return "break"
+        self.close_menu()
+        if self.editing:
+            self.edit_scale.set(scale)
+            if self.editing_text:
+                self.measure_inline_text()
+            else:
+                self.preview_edit_size()
+        else:
+            self.save_wheel_scale(scale)
+        return "break"
+
+    def save_wheel_scale(self, scale):
+        previous, position = self.config, self.position
+        self.config = {**previous, "widget_scale": scale}
+        self.content.set_scale(scale)
+        if self.position is not None:
+            self.fit_monitor(*self.position, repaint=True, anchored=True)
+        if self.position is not None and self.position != position:
+            self.config["position"] = list(self.position)
+        if not self.persist():
+            self.config, self.position = previous, position
+            self.content.set_scale(self.widget_scale)
+            self.reposition()
 
     def drag_start(self, event):
         self.close_menu()
@@ -460,6 +499,7 @@ class DeskHint:
         self.edit_target = self.note_target()
         self.edit_original_position = self.position
         self.edit_position_changed = False
+        self.wheel_remainder = 0
         if self.theme_timer is not None:
             self.root.after_cancel(self.theme_timer)
             self.theme_timer = None
@@ -508,7 +548,7 @@ class DeskHint:
             self.editor.see("insert")
         self.format_bar = InlineTools(self.root, choose=self.choose_inline_option,
                                       drag_start=self.drag_start, drag_move=self.drag_move,
-                                      drag_end=self.drag_end, save=self.save_edit)
+                                      drag_end=self.drag_end, save=self.save_edit, zoom=self.zoom_with_wheel)
         self.format_bar.apply_theme(self.visual_theme)
         self.follow_format_bar(*win_api.window_position(self.root))
 
@@ -525,7 +565,7 @@ class DeskHint:
         for tag in self.effect_tags:
             self.editor.tag_remove(tag, "1.0", "end")
         effect = self.edit_effect
-        if effect == "jelly" and not supports_jelly(text):
+        if effect == "jelly" and not supports_glyph_effect(text):
             effect = DEFAULT_TEXT_EFFECT
         weight = "bold" if effect != DEFAULT_TEXT_EFFECT else "normal"
         slant = "italic" if effect == "comic" else "roman"
@@ -568,36 +608,29 @@ class DeskHint:
         if kind == "font":
             selected = self.edit_font
             options = font_options(self.root).items()
-        elif kind == "style":
-            selected = self.styles[self.style_picker.current()]
-            options = ((key, theme["name"]) for key, theme in THEMES.items())
         else:
-            selected = self.edit_scale.get()
-            options = ((scale, f"{scale:.0%}") for scale in EDIT_SCALES)
+            kind = "effect"
+            selected = self.edit_effect
+            options = TEXT_EFFECT_NAMES.items()
         items = tuple(MenuItem(label, lambda value=key: self.set_inline_option(kind, value),
-                               key == selected, (kind, key) if kind != "size" else None)
+                               key == selected, (kind, key))
                       for key, label in options)
-        if kind == "style":
-            items += (None,) + tuple(
-                MenuItem(label, lambda value=effect: self.set_inline_option("effect", value),
-                         effect == self.edit_effect, ("effect", effect))
-                for effect, label in TEXT_EFFECT_NAMES.items()
-            )
         top = anchor.winfo_rooty()
         self.show_menu(items, (anchor.winfo_rootx(), top + anchor.winfo_height()),
-                       above=top, width=132 if kind == "size" else 168)
+                       above=top, width=168)
 
     def show_inline_preview(self, kind, value):
         """Render the draft with the hovered candidate while the menu keeps focus."""
         font = value if kind == "font" else self.edit_font
         effect = value if kind == "effect" else self.edit_effect
-        theme = get_theme(value if kind == "style" else self.styles[self.style_picker.current()])
+        theme = self.visual_theme
         if self.preview_origin is None:
             self.preview_origin = (win_api.window_position(self.root), self.overlay_width(),
                                    self.overlay_height(), self.editor.yview()[0])
         (x, y), edit_width, edit_height, scroll = self.preview_origin
         if self.preview_canvas is None:
             self.preview_canvas = HintList(self.root, theme, transparent=True)
+            self.preview_canvas.bind("<Control-MouseWheel>", self.zoom_with_wheel)
         canvas = self.preview_canvas
         pad = self.content.right_padding(4) - canvas.right_padding(4)
         canvas.set_theme(theme)
@@ -630,17 +663,10 @@ class DeskHint:
         if kind == "font":
             self.edit_font = value
             self.content.set_font_family(value)
-            self.measure_inline_text()
-        elif kind == "style":
-            self.style_picker.current(self.styles.index(value))
-            self.preview_edit_style()
-        elif kind == "effect":
+        else:
             self.edit_effect = value
             self.preview_inline_effect()
-            self.measure_inline_text()
-        else:
-            self.edit_scale.set(value)
-            self.measure_inline_text()
+        self.measure_inline_text()
         self.focus_editor()
 
     def populate_timer_editor(self):
@@ -763,6 +789,7 @@ class DeskHint:
             self.notice_timer = None
         self.close_menu()
         self.editing = False
+        self.wheel_remainder = 0
         if not saved or (self.widget != "text" and not self.edit_position_changed):
             self.position = self.edit_original_position
         self.edit_panel.pack_forget()
@@ -1020,8 +1047,16 @@ class DeskHint:
         if self.theme_timer is not None:
             self.root.after_cancel(self.theme_timer)
             self.theme_timer = None
-        if self.reduce_motion or not self.root.winfo_ismapped():
+
+        def settle():
             self.apply_palette(target)
+            if not self.editing and self.widget == "text" and self.config["text_effect"] in ("ascii", "tech"):
+                scroll = self.content.yview()[0]
+                self.refresh_note(force=True)
+                self.content.yview_moveto(scroll)
+
+        if self.reduce_motion or not self.root.winfo_ismapped():
+            settle()
             return
         start = monotonic()
         origin = self.visual_theme
@@ -1029,9 +1064,11 @@ class DeskHint:
         def animate():
             self.theme_timer = None
             fraction = min(1, (monotonic() - start) * 1000 / MOTION_MS) if not self.hidden else 1
-            self.apply_palette(interpolate_theme(origin, target, 1 - (1 - fraction) ** 3))
             if fraction < 1:
+                self.apply_palette(interpolate_theme(origin, target, 1 - (1 - fraction) ** 3))
                 self.theme_timer = self.root.after(16, animate)
+            else:
+                settle()
 
         animate()
 

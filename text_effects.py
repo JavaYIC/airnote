@@ -66,7 +66,7 @@ def jelly_color(index):
     return _rainbow_color((index * 42) % 360)
 
 
-def supports_jelly(text):
+def supports_glyph_effect(text):
     """Preserve native shaping for bidirectional text and bound renderer work."""
     return len(text) <= MAX_EFFECT_CHARS and not any(bidirectional(ch) in ("R", "AL") for ch in text)
 
@@ -152,7 +152,7 @@ class JellyText:
             self.widths[glyph] = max(1, largest.measure(glyph) + round(self.size * 0.02))
         return self.widths[glyph]
 
-    def draw(self, text, x, y, available, font):
+    def draw(self, text, x, y, available, font, _theme=None):
         self._configure_fonts(font)
         static_font = self._font(self.size)
         right, bottom = x, y

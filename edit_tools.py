@@ -7,12 +7,12 @@ from themes import FONT_SMALL, RADIUS_PANEL, SPACE, get_theme
 
 
 class InlineTools(tk.Toplevel):
-    WIDTH = 232
+    WIDTH = 181
     HEIGHT = 40
     GAP = SPACE[1]
     MARGIN = SPACE[0]
 
-    def __init__(self, root, *, choose, drag_start, drag_move, drag_end, save):
+    def __init__(self, root, *, choose, drag_start, drag_move, drag_end, save, zoom):
         super().__init__(root, bg=CORNER_KEY)
         self.withdraw()
         self.overrideredirect(True)
@@ -35,16 +35,18 @@ class InlineTools(tk.Toplevel):
         self.grip.bind("<ButtonRelease-1>", drag_end)
 
         self.buttons = {}
-        for index, (kind, label) in enumerate((("font", "字体"), ("style", "样式"), ("size", "大小"))):
+        for index, (kind, label) in enumerate((("font", "字体"), ("style", "样式"))):
             button = self.add_button(label + " ▾", x=31 + index * 51, width=50)
             button.configure(command=lambda choice=kind, anchor=button: choose(choice, anchor))
             self.buttons[kind] = button
+
         def complete(_event=None):
             save()
             return "break"
 
-        self.done = self.add_button("完成", x=185, width=39, command=complete)
+        self.done = self.add_button("完成", x=134, width=39, command=complete)
         self.bind("<Button-3>", complete)
+        self.bind("<Control-MouseWheel>", zoom)
         self.apply_theme(get_theme())
 
     def add_button(self, text, *, x, width, command=None):
