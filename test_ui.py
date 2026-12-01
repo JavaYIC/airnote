@@ -392,25 +392,23 @@ class WidgetTests(unittest.TestCase):
                     def snapshot(canvas):
                         items = canvas.find_withtag("ascii_text")
                         self.assertTrue(items)
-                        return (tuple(canvas.coords(item) for item in items),
-                                tuple(canvas.itemcget(item, "text") for item in items))
+                        lines = canvas.effect_renderers["ascii"].lines
+                        return (tuple(tuple(canvas.coords(item)) for item in items),
+                                tuple(canvas.tk.call(str(line.photo), "data", "-format", "png") for line in lines))
 
                     def assert_animated(canvas):
                         root.update_idletasks()
                         geometry = root.geometry()
-                        positions, letters = snapshot(canvas)
-                        moved = scrambled = False
+                        positions, pixels = snapshot(canvas)
                         for _ in range(8):
                             wait_frame()
-                            current_positions, current_letters = snapshot(canvas)
-                            moved |= current_positions != positions
-                            scrambled |= current_letters != letters
+                            current_positions, current_pixels = snapshot(canvas)
+                            self.assertEqual(current_positions, positions)
                             self.assertEqual(root.geometry(), geometry)
                             self.assertLessEqual(canvas.bbox("ascii_text")[2], canvas.fitted_width)
-                            if moved and scrambled:
-                                break
-                        self.assertTrue(moved)
-                        self.assertTrue(scrambled)
+                            if current_pixels != pixels:
+                                return
+                        self.fail("The ASCII raster stayed static")
 
                     hint.begin_edit()
                     hint.format_bar.buttons["style"].invoke()
@@ -429,42 +427,29 @@ class WidgetTests(unittest.TestCase):
                         assert_animated(canvas)
                         geometry = root.geometry()
                         self.assertEqual(canvas.text, original["fallback"])
-                        strips = [strip for band in renderer.strips.values() for strip in band]
-                        left = min(strips, key=lambda strip: strip.x)
-                        right = max(strips, key=lambda strip: strip.x)
-                        self.assertGreater(right.x - left.x, 2 * renderer.hover_radius)
-                        colors = {canvas.itemcget(strip.item, "fill") for strip in strips}
-                        self.assertGreaterEqual(len(colors), 6)
-                        spark_items = set(canvas.find_withtag("ascii_sparkle"))
-                        self.assertTrue(spark_items)
-                        for _ in range(4):
-                            wait_frame()
-                            if spark_items.isdisjoint(canvas.find_withtag("ascii_sparkle")):
-                                break
-                        self.assertTrue(spark_items.isdisjoint(canvas.find_withtag("ascii_sparkle")))
-                        self.assertTrue(canvas.find_withtag("ascii_sparkle"))
+                        line = renderer.lines[0]
+                        raster = line.raster
+                        width, height = raster.width, raster.height
+                        cursor = (-width * .38, 0)
+                        idle = raster.render(1.3, light=True)
+                        interactive = raster.render(1.3, light=True, pointer=cursor, hover=1)
+                        self.assertNotEqual(idle.crop((0, 0, width // 2, height)).tobytes(),
+                                            interactive.crop((0, 0, width // 2, height)).tobytes())
+                        far_edge = (width * 3 // 4, 0, width, height)
+                        self.assertEqual(idle.crop(far_edge).tobytes(), interactive.crop(far_edge).tobytes())
+                        self.assertEqual(idle.getpixel((0, 0))[3], 0)
 
-                        def move_to(strip):
-                            mouse.return_value = (canvas.winfo_rootx() + round(strip.x - canvas.canvasx(0)),
-                                                  canvas.winfo_rooty() + round(strip.y - canvas.canvasy(0)))
-                            wait_frame()
-
-                        move_to(left)
-                        self.assertIn(left.item, canvas.find_withtag("ascii_hover"))
-                        self.assertNotIn(right.item, canvas.find_withtag("ascii_hover"))
-                        self.assertIn(canvas.itemcget(left.item, "text"), left.frames[2:])
-                        self.assertNotEqual(canvas.itemcget(left.item, "fill"),
-                                            renderer._ink(left.band, renderer.bands[left.band][0]))
-                        self.assertEqual(canvas.itemcget(right.item, "text"),
-                                         right.frames[int(right.band == renderer.scrambled_band)])
-                        move_to(right)
-                        self.assertIn(right.item, canvas.find_withtag("ascii_hover"))
+                        local_x = round(line.x + width * .12 - canvas.canvasx(0))
+                        local_y = round(line.y + height * .5 - canvas.canvasy(0))
+                        mouse.return_value = (canvas.winfo_rootx() + local_x, canvas.winfo_rooty() + local_y)
+                        wait_frame(160)
+                        self.assertGreater(renderer.hover, .2)
+                        self.assertIsNotNone(renderer.pointer)
+                        canvas.event_generate("<Button-1>", x=local_x, y=local_y)
+                        self.assertTrue(renderer.ripples)
                         mouse.return_value = outside
-                        for _ in range(5):
-                            if not canvas.find_withtag("ascii_hover"):
-                                break
-                            wait_frame(100)
-                        self.assertFalse(canvas.find_withtag("ascii_hover"))
+                        wait_frame(800)
+                        self.assertLess(renderer.hover, .1)
                         self.assertEqual(root.geometry(), geometry)
 
                     hint.toggle_hidden()
@@ -478,7 +463,6 @@ class WidgetTests(unittest.TestCase):
                     wait_frame()
                     self.assertEqual(snapshot(hint.content), rest)
                     self.assertIsNone(renderer.job)
-                    self.assertFalse(hint.content.find_withtag("ascii_sparkle"))
                 finally:
                     root.destroy()
 

@@ -2,6 +2,12 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.18.0
+
+- 按 React Bits ASCII Text 参考重做悬浮文字和菜单预览。文字由字符网格组成，加入字形扭曲、RGB 彩边和独立闪烁的字符。
+- 鼠标靠近时，局部字符会跳变，字形随光标轻微倾斜并转色。点击文字会触发字符涟漪。
+- 保留透明背景、用户字体和浅色、深色主题，关闭 Windows 动画时显示静态文字。
+
 ## v0.17.0
 
 - ASCII 文字改用薄荷绿为主的配色，细小的彩色亮点分散在字形内，各自闪烁。

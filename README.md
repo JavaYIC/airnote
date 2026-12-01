@@ -48,7 +48,7 @@ python -m unittest -v
 使用 PyInstaller 构建 Windows 单文件程序。本地快捷方式可一直指向 `dist\AirNote.exe`。更新前先退出当前运行的 AirNote。
 
 ```powershell
-python -m pip install pyinstaller
+python -m pip install pyinstaller numpy pillow
 python -m PyInstaller --noconfirm --distpath dist --workpath build AirNote.spec
 ```
 
