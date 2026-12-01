@@ -12,6 +12,7 @@ import app
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
+from themes import DEFAULT_FONT_FAMILY, font_options
 from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
 
 
@@ -142,7 +143,8 @@ class WidgetTests(unittest.TestCase):
                     self.assertTrue(hint.editing)
                     self.assertFalse(hint.hidden)
                     self.assertTrue(root.attributes("-topmost"))
-                    self.assertEqual(root.pack_slaves(), [hint.edit_panel])
+                    self.assertEqual(root.pack_slaves(), [hint.editor])
+                    self.assertTrue(hint.format_bar.winfo_ismapped())
 
                     hint.finish_edit()
                     root.update_idletasks()
@@ -248,20 +250,37 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(root.pack_slaves(), [hint.content])
                     plain = "  保留  空格 | 保留竖线\n第二行\t制表符\n"
                     hint.begin_edit()
-                    self.assertEqual(root.attributes("-transparentcolor"), "")
-                    self.assertEqual(root.pack_slaves(), [hint.edit_panel])
+                    self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
+                    self.assertEqual(root.pack_slaves(), [hint.editor])
+                    self.assertEqual(hint.editor.cget("font"), str(hint.content.font))
+                    bar = hint.format_bar
+                    fonts = font_options(root)
+                    family = next((name for name in fonts if name != DEFAULT_FONT_FAMILY), DEFAULT_FONT_FAMILY)
+                    for kind, choice in (("font", fonts[family]), ("style", "纸白"), ("size", "125%")):
+                        bar.buttons[kind].invoke()
+                        item = next(widget for widget in descendants(hint.menu)
+                                    if isinstance(widget, tk.Button) and widget.cget("text").strip().endswith(choice))
+                        item.invoke()
+                        self.assertIsNone(hint.menu)
                     hint.editor.delete("1.0", "end")
                     hint.editor.insert("1.0", plain)
-                    hint.save_edit()
+                    hint.save_on_right_click(None)
                     self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
                     self.assertEqual(root.pack_slaves(), [hint.content])
-                    self.assertEqual(load_config(config_path)["fallback"], plain)
+                    self.assertIsNone(hint.format_bar)
+                    saved = load_config(config_path)
+                    self.assertEqual(saved["fallback"], plain)
+                    self.assertEqual(saved["font_family"], family)
+                    self.assertEqual(saved["theme"], "paper")
+                    self.assertEqual(saved["widget_scale"], 1.25)
                     self.assertTrue(hint.content.plain)
                     self.assertEqual(hint.content.text, plain)
                     hint.begin_edit()
                     hint.editor.delete("1.0", "end")
+                    hint.set_inline_option("style", "slate")
                     hint.finish_edit()
                     self.assertEqual(load_config(config_path)["fallback"], plain)
+                    self.assertEqual(hint.visual_theme["name"], "纸白")
 
                     hint.current = {"process": "anki.exe", "path": r"C:\Anki\anki.exe"}
                     hint.change_mode("application")

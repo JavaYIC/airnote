@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.9.0
+
+- 点击自定义文字旁的齿轮，可直接在桌面原位编辑文字。
+- 编辑时，文字旁弹出字体和样式菜单。单击右键保存并退出编辑。
+
 ## v0.8.0
 
 - 编辑齿轮换成无底框的圆齿线稿。图标仍在鼠标悬停时显示，位置随内容宽度自动调整。

@@ -25,6 +25,47 @@ FONT_SMALL = ("Microsoft YaHei UI", -12)
 FONT_BODY = ("Microsoft YaHei UI", -14)
 FONT_TITLE = ("Microsoft YaHei UI", -18)
 FONT_FLOATING = ("Microsoft YaHei UI", -20)
+DEFAULT_FONT_FAMILY = FONT_FLOATING[0]
+FONT_FAMILIES = {
+    DEFAULT_FONT_FAMILY: "微软雅黑 UI",
+    "DengXian": "等线",
+    "SimHei": "黑体",
+    "SimSun": "宋体",
+    "KaiTi": "楷体",
+    "FangSong": "仿宋",
+    "Noto Sans SC": "Noto 黑体",
+    "Noto Serif SC": "Noto 宋体",
+}
+_FONT_KEYS = {name.casefold(): family for family, label in FONT_FAMILIES.items()
+              for name in (family, label)}
+
+
+def normalize_font_family(family):
+    if not isinstance(family, str):
+        return DEFAULT_FONT_FAMILY
+    return _FONT_KEYS.get(family.strip().casefold(), DEFAULT_FONT_FAMILY)
+
+
+def _installed_fonts(widget):
+    names = widget.tk.splitlist(widget.tk.call("font", "families"))
+    return {name.casefold(): name for name in names}
+
+
+def font_options(widget):
+    """List available font choices with stable keys and Chinese labels."""
+    installed = _installed_fonts(widget)
+    return {family: label for family, label in FONT_FAMILIES.items()
+            if (family == DEFAULT_FONT_FAMILY or family.casefold() in installed
+                or label.casefold() in installed)}
+
+
+def resolve_font_family(widget, family):
+    """Use a locally installed family name, including its localized Windows name."""
+    family = normalize_font_family(family)
+    installed = _installed_fonts(widget)
+    localized = installed.get(FONT_FAMILIES[family].casefold(), DEFAULT_FONT_FAMILY)
+    return installed.get(family.casefold(), localized)
+
 
 # Full twelve-step sRGB scales for the colored skins.
 PALETTES = {

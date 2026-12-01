@@ -4,7 +4,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
-from themes import FONT_BODY, FONT_FLOATING, get_theme
+from themes import FONT_BODY, FONT_FLOATING, get_theme, resolve_font_family
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
@@ -123,10 +123,24 @@ class HintList(tk.Canvas):
         self.text_scale = scale
         self.font.configure(size=round(self.base_font[1] * scale))
         self.timer_caption.configure(size=round(FONT_BODY[1] * scale))
-        if self.timer_content is not None:
-            return self.render_timer(*self.timer_content)
+        return self._reflow()
+
+    def set_font_family(self, family):
+        """Apply the font to note text and timer captions, then remeasure the view."""
+        family = resolve_font_family(self, family)
+        if family == self.font.cget("family"):
+            return min(self.content_height, self.max_height)
+        self.font.configure(family=family)
+        self.timer_caption.configure(family=family)
+        return self._reflow()
+
+    def _reflow(self):
         scroll = self.yview()[0]
-        height = self.render(self.text, plain=self.plain)
+        if self.timer_content is not None:
+            self.timer_layout = None
+            height = self.render_timer(*self.timer_content)
+        else:
+            height = self.render(self.text, plain=self.plain)
         self.yview_moveto(scroll)
         return height
 

@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-from themes import DEFAULT_THEME
+from themes import DEFAULT_FONT_FAMILY, DEFAULT_THEME, normalize_font_family
 from timers import DEFAULT_TIMER_SETTINGS
 
 DEFAULT_TEXT = "悬停文字，点击齿轮编辑"
@@ -23,6 +23,7 @@ ANKI_TEXT = "空格 | 显示答案\n1 / 2 / 3 / 4 | 选择评分\nE | 编辑当�
 
 def initial_config():
     return {"version": 1, "position": None, "opacity": 1.0, "theme": DEFAULT_THEME,
+            "font_family": DEFAULT_FONT_FAMILY,
             "mode": "fixed", "topmost": True,
             "widget": "text", "widget_scale": 1.0, "timers": DEFAULT_TIMER_SETTINGS.copy(),
             "fallback": DEFAULT_TEXT,
@@ -80,6 +81,7 @@ def load_config(path):
     if not path.exists():
         return initial_config()
     data = validate(json.loads(path.read_text(encoding="utf-8")))
+    data["font_family"] = normalize_font_family(data.get("font_family"))
     if "widget" not in data and data["fallback"] == "双击这行文字开始编辑":
         data["fallback"] = DEFAULT_TEXT
     if "mode" not in data:
@@ -93,6 +95,7 @@ def load_config(path):
 
 def save_config(path, data):
     validate(data)
+    data = {**data, "font_family": normalize_font_family(data.get("font_family"))}
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
