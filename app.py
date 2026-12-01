@@ -16,7 +16,7 @@ from model import (MAX_FOCUS_ROUNDS, MAX_SCALE, MAX_TIMER_SECONDS, MIN_SCALE, WI
 from overlay import GAP, TEXT_KEY, WIDTH, HintList, rounded
 from popup_shadow import PopupShadow, SHADOW_MARGIN
 from settings import SettingsWindow, configure_styles
-from text_effects import glyph_clusters, jelly_color, supports_glyph_effect
+from text_effects import glyph_clusters, jelly_color, supports_glyph_effect, wave_color
 from themes import (DEFAULT_TEXT_EFFECT, DEFAULT_THEME, FONT_BODY, FONT_SMALL, FONT_TRAY, MOTION_MS,
                     POPUP_MS, RADIUS_POPUP, SPACE, TEXT_EFFECT_NAMES, THEMES,
                     TRAY_MENU_INSET, TRAY_MENU_RADIUS, TRAY_MENU_WIDTH,
@@ -565,7 +565,7 @@ class DeskHint:
         for tag in self.effect_tags:
             self.editor.tag_remove(tag, "1.0", "end")
         effect = self.edit_effect
-        if effect == "jelly" and not supports_glyph_effect(text):
+        if effect in ("wave", "jelly") and not supports_glyph_effect(text):
             effect = DEFAULT_TEXT_EFFECT
         weight = "bold" if effect != DEFAULT_TEXT_EFFECT else "normal"
         slant = "italic" if effect == "comic" else "roman"
@@ -574,6 +574,9 @@ class DeskHint:
             font.configure(weight=weight, slant=slant)
         if effect == "comic":
             tag = self.preview_color_tag(COMIC_TEXT_INK)
+            self.editor.tag_add(tag, "1.0", "end-1c")
+        elif effect == "wave":
+            tag = self.preview_color_tag(wave_color(self.visual_theme))
             self.editor.tag_add(tag, "1.0", "end-1c")
         elif effect == "jelly":
             offset = hue = 0
@@ -1050,7 +1053,7 @@ class DeskHint:
 
         def settle():
             self.apply_palette(target)
-            if not self.editing and self.widget == "text" and self.config["text_effect"] in ("ascii", "tech"):
+            if not self.editing and self.widget == "text" and self.config["text_effect"] in ("wave", "ascii", "tech"):
                 scroll = self.content.yview()[0]
                 self.refresh_note(force=True)
                 self.content.yview_moveto(scroll)

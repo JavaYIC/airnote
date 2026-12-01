@@ -1,21 +1,25 @@
-"""Native Tk rendering for the staggered, rainbow jelly text style."""
+"""Native rendering for the staggered wave and rainbow jelly text styles."""
+from dataclasses import dataclass
 from functools import lru_cache
-from math import cos, radians, sin
+from math import ceil, cos, radians, sin
 from time import monotonic
 import tkinter.font as tkfont
 from unicodedata import bidirectional, category
 
+from PIL import Image, ImageFilter
+
+from glyph_bitmap import text_mask
+from raster_surface import RasterFrame
+
 MAX_EFFECT_CHARS = 2400
 MAX_MOVING_GLYPHS = 240
 FRAME_MS = 33
-PERIOD = 1.5
-PHASE_STEP = 0.13
 KEYFRAMES = (
-    (0.00, 0.00, 0.92),
-    (0.35, -1.00, 1.08),
-    (0.70, 0.00, 0.86),
-    (0.85, -0.15, 1.02),
-    (1.00, 0.00, 0.92),
+    (0.00, 0.00, 1.04, 0.92),
+    (0.35, -1.00, 0.94, 1.08),
+    (0.70, 0.00, 1.10, 0.86),
+    (0.85, -0.15, 0.98, 1.02),
+    (1.00, 0.00, 1.04, 0.92),
 )
 
 
@@ -41,10 +45,10 @@ def glyph_clusters(text):
         yield cluster
 
 
-@lru_cache(maxsize=60)
-def _rainbow_color(hue):
-    """Convert the demo's OKLCH colors to the opaque sRGB used by Tk."""
-    lightness, chroma, angle = 0.8, 0.19, radians(hue)
+@lru_cache(maxsize=64)
+def _oklch_color(lightness, chroma, hue):
+    """Convert the demo's OKLCH colors to sRGB."""
+    angle = radians(hue)
     a, b = chroma * cos(angle), chroma * sin(angle)
     l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
     m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
@@ -63,7 +67,14 @@ def _rainbow_color(hue):
 
 
 def jelly_color(index):
-    return _rainbow_color((index * 42) % 360)
+    return _oklch_color(.8, .19, (index * 42) % 360)
+
+
+def wave_color(theme):
+    """Use the demo's teal and a brighter teal on dark desktops."""
+    if theme and theme["mode"] == "dark":
+        return _oklch_color(.79, .1, 220)
+    return _oklch_color(.52, .12, 220)
 
 
 def supports_glyph_effect(text):
@@ -93,22 +104,50 @@ def _wrapped_rows(text, available, advance):
         yield row
 
 
-def _pose(phase):
-    for previous, following in zip(KEYFRAMES, KEYFRAMES[1:]):
-        if phase <= following[0]:
-            time = (phase - previous[0]) / (following[0] - previous[0])
-            blend = time * time * (3 - 2 * time)
-            return (previous[1] + (following[1] - previous[1]) * blend,
-                    previous[2] + (following[2] - previous[2]) * blend)
-    return 0, 0.92
+def _ease(amount):
+    return amount * amount * (3 - 2 * amount)
 
 
-class JellyText:
-    """Own the visible animation, with geometry independent of its frames."""
+@lru_cache(maxsize=256)
+def _sprite(text, family, size, weight, ink, shadow):
+    if any(ord(char) > 0xffff or char == "\u200d" for char in text):
+        return None
+    try:
+        mask = text_mask(text, family, size, weight=weight)
+    except OSError:
+        return None
+    alpha = Image.frombytes("L", (mask.width, mask.height), mask.pixels)
+    if not alpha.getbbox():
+        return None
+    glyph = Image.new("RGBA", alpha.size, ink)
+    glyph.putalpha(alpha)
+    if not shadow:
+        return glyph
+    drop = max(1, round(size * .07))
+    layer = Image.new("RGBA", (glyph.width + 2 * shadow, glyph.height + 2 * shadow))
+    silhouette = Image.new("L", layer.size)
+    silhouette.paste(alpha, (shadow, shadow + drop))
+    layer.putalpha(silhouette.filter(ImageFilter.GaussianBlur(shadow / 2)).point(lambda v: round(v * .35)))
+    layer.alpha_composite(glyph, (shadow, shadow))
+    return layer
+
+
+@dataclass
+class _Glyph:
+    center: float
+    baseline: int
+    sprite: Image.Image | None
+    tile: RasterFrame | None
+    item: int | None
+
+
+class _StaggeredText:
+    """Lay out the glyphs once, reserving room for their largest pose."""
 
     def __init__(self, canvas):
         self.canvas = canvas
-        self.glyphs = {}
+        self.glyphs = []
+        self.frames = []
         self.fonts = {}
         self.font_signature = None
         self.job = None
@@ -123,8 +162,14 @@ class JellyText:
     def clear(self):
         self.stop()
         self.glyphs.clear()
+        self.frames.clear()
+        self.start = monotonic()
 
     def resume(self):
+        self.canvas.raster.present(self.frames)
+        self._schedule()
+
+    def _schedule(self):
         if self.job is None and self.animated and self.glyphs and self.canvas.winfo_ismapped():
             self.job = self.canvas.after(FRAME_MS, self._draw_frame)
 
@@ -135,10 +180,15 @@ class JellyText:
             self.font_signature = signature
             self.fonts.clear()
             self.font_options = {**options, "weight": "bold"}
-            self.size = abs(int(options["size"]))
-            self.lift = max(3, round(self.size * 0.27))
-            largest = self._font(round(self.size * 1.08))
-            self.row_height = self.lift + largest.metrics("linespace") + 3
+            size = int(options["size"])
+            self.size = max(1, round(self.canvas.winfo_fpixels(f"{size}p"))) if size > 0 else abs(size)
+            self.family = self._font(self.size).actual("family")
+            self.lift = max(3, round(self.size * self.lift_ratio))
+            self.shadow = max(3, round(self.size * .18)) if self.has_shadow else 0
+            self.inset = ceil((self.shadow + 2) * self.peak_width)
+            self.below_baseline = ceil(self.shadow * self.peak_height) + 2
+            line_space = self._font(self.size).metrics("linespace")
+            self.row_height = self.lift + ceil((line_space + self.shadow) * self.peak_height) + self.below_baseline + 6
             self.widths = {}
 
     def _font(self, size):
@@ -148,29 +198,37 @@ class JellyText:
 
     def _advance(self, glyph):
         if glyph not in self.widths:
-            largest = self._font(round(self.size * 1.08))
-            self.widths[glyph] = max(1, largest.measure(glyph) + round(self.size * 0.02))
+            width = self._font(self.size).measure(glyph)
+            self.widths[glyph] = max(1, ceil(width * self.peak_width + self.size * self.letter_spacing))
         return self.widths[glyph]
 
-    def draw(self, text, x, y, available, font, _theme=None):
+    def draw(self, text, x, y, available, font, theme=None):
         self._configure_fonts(font)
-        static_font = self._font(self.size)
         right, bottom = x, y
-        for row in _wrapped_rows(text, max(1, available), self._advance):
+        for row in _wrapped_rows(text, max(1, available - 2 * self.inset), self._advance):
             bottom += self.row_height
-            left = x
+            left = x + self.inset
             for glyph, width in row:
                 if not glyph.isspace():
-                    index = len(self.glyphs)
+                    ink = self._color(len(self.glyphs), theme)
                     center = left + width / 2
-                    item = self.canvas.create_text(center, bottom - 2, text=glyph, anchor="s",
-                                                   font=static_font, fill=jelly_color(index), tags=("jelly_text",))
-                    self.glyphs[item] = center, bottom - 2, index
+                    baseline = bottom - self.below_baseline
+                    sprite = _sprite(glyph, self.family, self.size, self.weight, ink, self.shadow)
+                    if sprite is None:
+                        item = self.canvas.create_text(center, baseline, text=glyph, anchor="s",
+                                                       font=self._font(self.size), fill=ink, tags=(self.tag,))
+                        self.glyphs.append(_Glyph(center, baseline, None, None, item))
+                    else:
+                        tile = RasterFrame(round(center - sprite.width / 2), baseline - sprite.height + self.shadow,
+                                           sprite)
+                        self.frames.append(tile)
+                        self.glyphs.append(_Glyph(center, baseline, sprite, tile, None))
                 left += width
-            right = max(right, left)
+            right = max(right, left + self.inset)
         # This invisible layout item reserves the peak bounds without drawing
         # any surface or changing the overlay's transparent hit area.
-        self.canvas.create_rectangle(x, y, right + 1, bottom, fill="", outline="")
+        self.canvas.create_rectangle(x, y, min(x + available, right + 1), bottom, fill="", outline="",
+                                     tags=(self.tag,))
         return bottom
 
     def _draw_frame(self):
@@ -179,19 +237,70 @@ class JellyText:
             return
         top = self.canvas.canvasy(0) - self.row_height
         bottom = top + self.canvas.winfo_height() + self.row_height * 2
-        visible = self.canvas.find_overlapping(0, top, self.canvas.winfo_width(), bottom)
-        elapsed = (monotonic() - self.start) % PERIOD
+        elapsed = (monotonic() - self.start) % self.period
         count = 0
-        for item in visible:
-            if item not in self.glyphs:
+        for index, glyph in enumerate(self.glyphs):
+            if glyph.baseline < top or glyph.baseline > bottom:
                 continue
-            center, baseline, index = self.glyphs[item]
-            phase = ((elapsed + index * PHASE_STEP) % PERIOD) / PERIOD
-            offset, stretch = _pose(phase)
-            size = max(1, round(self.size * stretch))
-            self.canvas.coords(item, center, baseline + round(self.lift * offset))
-            self.canvas.itemconfigure(item, font=self._font(size))
+            phase = ((elapsed + index * self.phase_step) % self.period) / self.period
+            offset, stretch_x, stretch_y = self._pose(phase)
+            baseline = glyph.baseline + round(self.lift * offset)
+            if glyph.tile is None:
+                self.canvas.coords(glyph.item, glyph.center, baseline)
+                if self.peak_height != 1:
+                    self.canvas.itemconfigure(glyph.item, font=self._font(max(1, round(self.size * stretch_y))))
+            else:
+                size = (max(1, round(glyph.sprite.width * stretch_x)), max(1, round(glyph.sprite.height * stretch_y)))
+                if glyph.tile.frame.size != size:
+                    glyph.tile.frame = glyph.sprite.resize(size, Image.Resampling.BICUBIC)
+                glyph.tile.x = round(glyph.center - size[0] / 2)
+                glyph.tile.y = baseline - size[1] + round(self.shadow * stretch_y)
             count += 1
             if count >= MAX_MOVING_GLYPHS:
                 break
-        self.resume()
+        if self.frames:
+            self.canvas.raster.present()
+        self._schedule()
+
+
+class WaveText(_StaggeredText):
+    tag = "wave_text"
+    period = 1.6
+    phase_step = .12
+    weight = 600
+    lift_ratio = .24
+    peak_width = peak_height = 1
+    letter_spacing = .01
+    has_shadow = False
+
+    @staticmethod
+    def _color(_index, theme):
+        return wave_color(theme)
+
+    @staticmethod
+    def _pose(phase):
+        return -_ease(1 - abs(2 * phase - 1)), 1, 1
+
+
+class JellyText(_StaggeredText):
+    tag = "jelly_text"
+    period = 1.5
+    phase_step = .13
+    weight = 700
+    lift_ratio = .27
+    peak_width = 1.1
+    peak_height = 1.08
+    letter_spacing = .02
+    has_shadow = True
+
+    @staticmethod
+    def _color(index, _theme):
+        return jelly_color(index)
+
+    @staticmethod
+    def _pose(phase):
+        for previous, following in zip(KEYFRAMES, KEYFRAMES[1:]):
+            if phase <= following[0]:
+                blend = _ease((phase - previous[0]) / (following[0] - previous[0]))
+                return tuple(start + (end - start) * blend for start, end in zip(previous[1:], following[1:]))
+        return KEYFRAMES[-1][1:]

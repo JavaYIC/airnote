@@ -8,7 +8,7 @@ from comic_text import draw_comic_text
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
 from raster_surface import RasterSurface
 from tech_text import TechText
-from text_effects import JellyText, supports_glyph_effect
+from text_effects import JellyText, WaveText, supports_glyph_effect
 from themes import FONT_BODY, FONT_FLOATING, get_theme, normalize_text_effect, resolve_font_family
 
 WIDTH = 392
@@ -73,7 +73,8 @@ class HintList(tk.Canvas):
         self.text_effect = "plain"
         self.jelly = JellyText(self)
         self.raster = RasterSurface(self)
-        self.effect_renderers = {"jelly": self.jelly, "ascii": AsciiText(self), "tech": TechText(self)}
+        self.effect_renderers = {"wave": WaveText(self), "jelly": self.jelly,
+                                 "ascii": AsciiText(self), "tech": TechText(self)}
         self.animate_effect = True
         self.bind("<MouseWheel>", self._scroll)
         self.bind("<Map>", lambda _event: self.resume_effect())

@@ -163,6 +163,7 @@ THEME_NAMES = {key: theme["name"] for key, theme in THEMES.items()}
 DEFAULT_TEXT_EFFECT = "plain"
 TEXT_EFFECT_NAMES = {
     "comic": "漫画风格文字",
+    "wave": "逐字波浪文字",
     "jelly": "果冻拉伸文字",
     "ascii": "ASCII 字符文字",
     "tech": "科技描边文字",

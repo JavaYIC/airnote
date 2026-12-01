@@ -345,7 +345,7 @@ class WidgetTests(unittest.TestCase):
                 try:
                     hint = app.DeskHint(root)
                     hint.show_overlay()
-                    self.assertEqual(set(TEXT_EFFECT_NAMES), {"comic", "jelly", "ascii", "tech"})
+                    self.assertEqual(set(TEXT_EFFECT_NAMES), {"comic", "wave", "jelly", "ascii", "tech"})
                     for effect, label in TEXT_EFFECT_NAMES.items():
                         hint.begin_edit()
                         hint.format_bar.buttons["style"].invoke()
@@ -353,7 +353,7 @@ class WidgetTests(unittest.TestCase):
                                    if isinstance(widget, tk.Button)}
                         self.assertEqual(set(choices), set(TEXT_EFFECT_NAMES.values()))
                         choices[label].invoke()
-                        if effect in ("comic", "jelly"):
+                        if effect in ("comic", "wave", "jelly"):
                             self.assertTrue(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
                         self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
                         self.assertIsNotNone(hint.format_bar)
@@ -362,7 +362,7 @@ class WidgetTests(unittest.TestCase):
                         self.assertEqual(load_config(config_path)["theme"], "paper")
                         self.assertFalse(hint.editing)
                         self.assertEqual(hint.content.text, "BOOM！ 彩色文字")
-                        if effect == "tech":
+                        if effect in ("wave", "jelly", "tech"):
                             root.update_idletasks()
                             self.assertTrue(hint.content.raster.layer.visible)
                         else:
@@ -375,6 +375,61 @@ class WidgetTests(unittest.TestCase):
                     hint.change_widget("countdown")
                     self.assertEqual(hint.display_text, "05:00")
                     self.assertEqual(len(hint.content.find_withtag("clock")), 1)
+                finally:
+                    root.destroy()
+
+    def test_wave_and_jelly_move_inside_stable_window_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            text = "Wave 波浪"
+            save_config(config_path, {**initial_config(), "fallback": text, "theme": "paper",
+                                      "widget_scale": 2.0, "position": [180, 120]})
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=True)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    canvas = hint.content
+
+                    def settle(milliseconds):
+                        tick = tk.BooleanVar(root)
+                        root.after(milliseconds, tick.set, True)
+                        root.wait_variable(tick)
+                        root.update_idletasks()
+
+                    settle(100)
+                    for effect in ("wave", "jelly"):
+                        with self.subTest(effect=effect):
+                            hint.begin_edit()
+                            hint.set_inline_option("effect", effect)
+                            hint.save_edit()
+                            settle(100)
+                            renderer = canvas.effect_renderers[effect]
+
+                            def positions():
+                                return tuple((frame.x, frame.y, frame.frame.size) for frame in renderer.frames)
+
+                            geometry = root.geometry()
+                            before = positions()
+                            self.assertGreaterEqual(len(before), 6)
+                            self.assertTrue(canvas.raster.layer.visible)
+                            for _ in range(8):
+                                settle(80)
+                                self.assertEqual(root.geometry(), geometry)
+                                if positions() != before:
+                                    break
+                            self.assertNotEqual(positions(), before)
+
+                            canvas.set_text_effect(effect, animate=False)
+                            settle(80)
+                            still = positions()
+                            settle(160)
+                            self.assertEqual(positions(), still)
+                            self.assertIsNone(renderer.job)
+                            self.assertEqual(load_config(config_path)["fallback"], text)
                 finally:
                     root.destroy()
 
@@ -656,7 +711,7 @@ class WidgetTests(unittest.TestCase):
                     hint.close_menu()
 
                     open_menu("style")
-                    for effect in ("comic", "jelly", "ascii", "tech"):
+                    for effect in TEXT_EFFECT_NAMES:
                         item = row(TEXT_EFFECT_NAMES[effect])
                         item.event_generate("<Enter>")
                         root.update_idletasks()
