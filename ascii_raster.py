@@ -21,6 +21,16 @@ def blend(first, second, amount):
     return first + (second - first) * amount[..., None]
 
 
+@lru_cache(maxsize=32)
+def _material(light, color):
+    if not color:
+        return PAPER_MATERIAL if light else SLATE_MATERIAL
+    base = np.asarray(tuple(bytes.fromhex(color[1:])), dtype=np.float32) / 255
+    # Keep the symbols legible while the blocks and spectral edges shift.
+    contrast = float(base @ (.2126, .7152, .0722) < .52)
+    return base, base * .83 + contrast * .17, base * .42 + contrast * .58
+
+
 @lru_cache(maxsize=8)
 def glyph_atlas(width, height):
     """Scale the font advance and baseline together so small symbols stay small."""
@@ -62,7 +72,7 @@ class AsciiRaster:
         lower = self.mask[top + 1, left] * (1 - fx) + self.mask[top + 1, left + 1] * fx
         return upper * (1 - fy) + lower * fy
 
-    def render(self, seconds, *, light, pointer=None, hover=0, tilt=(0, 0), hue=0, intro=0, ripples=()):
+    def render(self, seconds, *, light, color=None, pointer=None, hover=0, tilt=(0, 0), hue=0, intro=0, ripples=()):
         pitch, yaw = tilt
         period = seconds * 2.15
         depth = 1 + (self.x * sin(yaw) + self.y * sin(pitch)) / max(self.width, self.height)
@@ -94,7 +104,7 @@ class AsciiRaster:
         contour = np.clip((np.maximum(ahead, behind) - .08) * 1.25, 0, 1)
         visible = np.maximum(center, contour * fringe * .33)
 
-        palette = PAPER_MATERIAL if light else SLATE_MATERIAL
+        palette = _material(light, color)
         tone = .5 + .5 * np.sin(self.x * .017 - self.y * .012 + period * .42 + hue)
         body = blend(palette[0], palette[1], tone)
         phase = self.x * .004 + self.y * .022 + period * .48 + hue * 1.22

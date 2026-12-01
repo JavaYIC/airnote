@@ -41,14 +41,17 @@ class ConfigTests(unittest.TestCase):
             data["profiles"]["test.exe"] = {"name": "测试", "text": "Ctrl + A\n一段中文"}
             data["position"] = [-300, 50]
             data["text_effect"] = "jelly"
+            data["text_color"] = "#ab42ef"
             save_config(path, data)
             self.assertEqual(load_config(path), data)
             data["profiles"].pop("test.exe")
             save_config(path, data)
             self.assertNotIn("test.exe", load_config(path)["profiles"])
             data.pop("text_effect")
+            data.pop("text_color")
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual(load_config(path)["text_effect"], "plain")
+            self.assertIsNone(load_config(path)["text_color"])
 
     def test_corrupt_config_is_preserved(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -10,7 +10,7 @@ def comic_font(font):
     return font.cget("family"), font.cget("size"), "bold italic"
 
 
-def draw_comic_text(canvas, x, y, *, text, font, width=None, tags=()):
+def draw_comic_text(canvas, x, y, *, text, font, width=None, tags=(), color=None):
     """Draw within a northwest-anchored budget and return the farthest shadow."""
     line_height = font.metrics("linespace")
     stroke = max(1, round(line_height * .07))
@@ -33,5 +33,5 @@ def draw_comic_text(canvas, x, y, *, text, font, width=None, tags=()):
                (diagonal, -diagonal), (diagonal, diagonal))
     for dx, dy in outline:
         canvas.create_text(x + dx, y + dy, fill=COMIC_TEXT_OUTLINE, **options)
-    canvas.create_text(x, y, fill=COMIC_TEXT_INK, **options)
+    canvas.create_text(x, y, fill=color or COMIC_TEXT_INK, **options)
     return shadow

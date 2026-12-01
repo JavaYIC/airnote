@@ -10,6 +10,7 @@ from PIL import Image, ImageFilter
 
 from glyph_bitmap import text_mask
 from raster_surface import RasterFrame
+from themes import mix_color
 
 MAX_EFFECT_CHARS = 2400
 MAX_MOVING_GLYPHS = 240
@@ -66,12 +67,15 @@ def _oklch_color(lightness, chroma, hue):
     return "#{:02x}{:02x}{:02x}".format(*channels)
 
 
-def jelly_color(index):
-    return _oklch_color(.8, .19, (index * 42) % 360)
+def jelly_color(index, color=None):
+    rainbow = _oklch_color(.8, .19, (index * 42) % 360)
+    return mix_color(color, rainbow, .18) if color else rainbow
 
 
-def wave_color(theme):
+def wave_color(theme, color=None):
     """Use the demo's teal and a brighter teal on dark desktops."""
+    if color:
+        return color
     if theme and theme["mode"] == "dark":
         return _oklch_color(.79, .1, 220)
     return _oklch_color(.52, .12, 220)
@@ -202,7 +206,7 @@ class _StaggeredText:
             self.widths[glyph] = max(1, ceil(width * self.peak_width + self.size * self.letter_spacing))
         return self.widths[glyph]
 
-    def draw(self, text, x, y, available, font, theme=None):
+    def draw(self, text, x, y, available, font, theme=None, *, color=None):
         self._configure_fonts(font)
         right, bottom = x, y
         for row in _wrapped_rows(text, max(1, available - 2 * self.inset), self._advance):
@@ -210,7 +214,7 @@ class _StaggeredText:
             left = x + self.inset
             for glyph, width in row:
                 if not glyph.isspace():
-                    ink = self._color(len(self.glyphs), theme)
+                    ink = self._color(len(self.glyphs), theme, color)
                     center = left + width / 2
                     baseline = bottom - self.below_baseline
                     sprite = _sprite(glyph, self.family, self.size, self.weight, ink, self.shadow)
@@ -274,8 +278,8 @@ class WaveText(_StaggeredText):
     has_shadow = False
 
     @staticmethod
-    def _color(_index, theme):
-        return wave_color(theme)
+    def _color(_index, theme, color):
+        return wave_color(theme, color)
 
     @staticmethod
     def _pose(phase):
@@ -294,8 +298,8 @@ class JellyText(_StaggeredText):
     has_shadow = True
 
     @staticmethod
-    def _color(index, _theme):
-        return jelly_color(index)
+    def _color(index, _theme, color):
+        return jelly_color(index, color)
 
     @staticmethod
     def _pose(phase):

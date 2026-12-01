@@ -31,6 +31,7 @@ class AsciiText:
         self.animated = True
         self.job = None
         self.light = True
+        self.color = None
         canvas.bind("<Button-1>", self._click, add="+")
         self.clear()
 
@@ -98,8 +99,8 @@ class AsciiText:
             center_y = line.y + line.raster.height / 2
             pointer = None if self.pointer is None else (self.pointer[0] - center_x, self.pointer[1] - center_y)
             ripples = [(x - center_x, y - center_y, now - began, span) for x, y, began in self.ripples]
-            line.frame = line.raster.render(seconds, light=self.light, pointer=pointer, hover=self.hover,
-                                            tilt=(self.pitch, self.yaw), hue=self.hue,
+            line.frame = line.raster.render(seconds, light=self.light, color=self.color,
+                                            pointer=pointer, hover=self.hover, tilt=(self.pitch, self.yaw), hue=self.hue,
                                             intro=max(0, 1 - seconds / .75), ripples=ripples)
         self.canvas.raster.present()
         self._queue_frame()
@@ -121,16 +122,18 @@ class AsciiText:
                                        tags=("ascii_text", "ascii_fallback"))
         return self.canvas.bbox(item)[3]
 
-    def draw(self, text, x, y, width, font, theme):
+    def draw(self, text, x, y, width, font, theme, *, color=None):
         """Wrap the native font while keeping the surrounding canvas transparent."""
         width = max(1, int(width))
         family, size, layout_font = self._layout_font(font)
         self.light = theme["mode"] == "light"
+        self.color = color
+        ink = color or theme["text"]
         estimate = len(text) * size * size
         padding = max(8, round(size * .21))
         available = width - 2 * padding
         if estimate > self.sample_budget or available < 5:
-            return self._plain(text, x, y, width, font, theme["text"])
+            return self._plain(text, x, y, width, font, ink)
         self.sample_budget -= estimate
         line_height = layout_font.metrics("linespace") + 2 * padding
         for row in _wrapped_rows(text, available, layout_font.measure):
@@ -141,9 +144,9 @@ class AsciiText:
                     mask = text_mask(value, family, size, bold=True)
                     height = max(line_height, mask.height + 2 * padding)
                     raster = AsciiRaster(mask, min(width, mask.width + 2 * padding), height)
-                    frame = raster.render(0, light=self.light)
+                    frame = raster.render(0, light=self.light, color=color)
                 except OSError:
-                    height = max(height, self._plain(value, x, y, width, font, theme["text"]) - y)
+                    height = max(height, self._plain(value, x, y, width, font, ink) - y)
                 else:
                     # The invisible rectangle preserves layout while the native window paints the raster.
                     self.canvas.create_rectangle(x, y, x + raster.width, y + raster.height,

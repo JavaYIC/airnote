@@ -120,8 +120,8 @@ class TechText:
                 self.images[key] = None
         return self.images[key]
 
-    def draw(self, text, x, y, width, font, theme):
-        ink = theme["text"] if theme["mode"] == "dark" else "#202020"
+    def draw(self, text, x, y, width, font, theme, *, color=None):
+        ink = color or (theme["text"] if theme["mode"] == "dark" else "#202020")
         stroke = ink
         self.ink = tuple(bytes.fromhex(ink[1:]))
         if not supports_glyph_effect(text):

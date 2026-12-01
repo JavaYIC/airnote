@@ -7,7 +7,7 @@ from themes import FONT_SMALL, RADIUS_PANEL, SPACE, get_theme
 
 
 class InlineTools(tk.Toplevel):
-    WIDTH = 181
+    WIDTH = 232
     HEIGHT = 40
     GAP = SPACE[1]
     MARGIN = SPACE[0]
@@ -35,7 +35,7 @@ class InlineTools(tk.Toplevel):
         self.grip.bind("<ButtonRelease-1>", drag_end)
 
         self.buttons = {}
-        for index, (kind, label) in enumerate((("font", "字体"), ("style", "样式"))):
+        for index, (kind, label) in enumerate((("font", "字体"), ("style", "样式"), ("color", "颜色"))):
             button = self.add_button(label + " ▾", x=31 + index * 51, width=50)
             button.configure(command=lambda choice=kind, anchor=button: choose(choice, anchor))
             self.buttons[kind] = button
@@ -44,7 +44,7 @@ class InlineTools(tk.Toplevel):
             save()
             return "break"
 
-        self.done = self.add_button("完成", x=134, width=39, command=complete)
+        self.done = self.add_button("完成", x=185, width=39, command=complete)
         self.bind("<Button-3>", complete)
         self.bind("<Control-MouseWheel>", zoom)
         self.apply_theme(get_theme())

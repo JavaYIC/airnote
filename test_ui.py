@@ -11,6 +11,7 @@ from unittest.mock import patch
 from PIL import Image
 
 import app
+from color_picker import PRESET_COLORS
 from glyph_bitmap import Mask
 from raster_surface import WM_MOUSEWHEEL, WM_RBUTTONDOWN
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
@@ -264,7 +265,7 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(root.pack_slaves(), [hint.editor])
                     self.assertEqual(hint.editor.cget("font"), str(hint.content.font))
                     bar = hint.format_bar
-                    self.assertEqual(set(bar.buttons), {"font", "style"})
+                    self.assertEqual(tuple(bar.buttons), ("font", "style", "color"))
                     fonts = font_options(root)
                     family = next((name for name in fonts if name != DEFAULT_FONT_FAMILY), DEFAULT_FONT_FAMILY)
                     bar.buttons["font"].invoke()
@@ -375,6 +376,61 @@ class WidgetTests(unittest.TestCase):
                     hint.change_widget("countdown")
                     self.assertEqual(hint.display_text, "05:00")
                     self.assertEqual(len(hint.content.find_withtag("clock")), 1)
+                finally:
+                    root.destroy()
+
+    def test_color_picker_previews_commits_and_restores_the_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            original = {**initial_config(), "fallback": "给文字上色", "theme": "paper", "position": [180, 120]}
+            save_config(config_path, original)
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=False)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+
+                    def pick():
+                        hint.begin_edit()
+                        hint.format_bar.buttons["color"].invoke()
+                        root.update()
+                        return hint.menu
+
+                    picker = pick()
+                    preset = PRESET_COLORS[5]
+                    swatch = picker.swatches[preset]
+                    swatch.event_generate("<Enter>")
+                    root.update_idletasks()
+                    self.assertEqual(hint.preview_canvas.text_color, preset)
+                    self.assertEqual(load_config(config_path), original)
+                    swatch.event_generate("<Leave>")
+                    root.update_idletasks()
+                    self.assertIsNone(hint.preview_origin)
+
+                    picker.hex_value.set("#88GG88")
+                    self.assertEqual(picker.apply_button.cget("state"), "disabled")
+                    picker.hex_value.set(" 888888 ")
+                    root.update_idletasks()
+                    self.assertEqual(hint.preview_canvas.itemcget("note_ink", "fill"), "#898989")
+                    picker.apply_button.invoke()
+                    self.assertIsNone(hint.menu)
+                    self.assertEqual(hint.edit_color, "#888888")
+                    self.assertEqual(load_config(config_path), original)
+                    hint.format_bar.done.invoke()
+                    self.assertEqual(load_config(config_path)["text_color"], "#888888")
+                    self.assertEqual(hint.content.itemcget("note_ink", "fill"), "#898989")
+
+                    pick().default_button.invoke()
+                    self.assertIsNone(hint.edit_color)
+                    hint.finish_edit()
+                    self.assertEqual(hint.content.text_color, "#888888")
+                    pick().default_button.invoke()
+                    hint.format_bar.done.invoke()
+                    self.assertIsNone(load_config(config_path)["text_color"])
+                    self.assertEqual(hint.content.itemcget("note_ink", "fill"), get_theme("paper")["text"])
                 finally:
                     root.destroy()
 

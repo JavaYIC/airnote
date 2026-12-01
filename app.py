@@ -10,10 +10,11 @@ from tkinter import messagebox, ttk
 import winsound
 
 from comic_text import COMIC_TEXT_INK
+from color_picker import ColorPicker
 from edit_tools import InlineTools
 from model import (MAX_FOCUS_ROUNDS, MAX_SCALE, MAX_TIMER_SECONDS, MIN_SCALE, WIDGET_KINDS,
-                   load_config, profile_key, resolve, save_config)
-from overlay import GAP, TEXT_KEY, WIDTH, HintList, rounded
+                   load_config, normalize_text_color, profile_key, resolve, save_config)
+from overlay import GAP, TEXT_KEY, WIDTH, HintList, rounded, visible_text_color
 from popup_shadow import PopupShadow, SHADOW_MARGIN
 from settings import SettingsWindow, configure_styles
 from text_effects import glyph_clusters, jelly_color, supports_glyph_effect, wave_color
@@ -98,6 +99,7 @@ class DeskHint:
         self.content.pack(fill="both", expand=True)
         self.content.set_scale(self.widget_scale)
         self.content.set_font_family(self.config["font_family"])
+        self.content.set_text_color(self.config["text_color"])
         self.content.set_text_effect(self.config["text_effect"], animate=not self.reduce_motion)
         self.content.set_gear(lambda _event: self.begin_edit())
         self.content.bind("<ButtonRelease-1>", self.activate_content, add="+")
@@ -530,6 +532,7 @@ class DeskHint:
         scroll = self.content.yview()[0]
         self.edit_font = self.config["font_family"]
         self.edit_effect = self.config["text_effect"]
+        self.edit_color = self.config["text_color"]
         self.content.set_text_effect(DEFAULT_TEXT_EFFECT, animate=False)
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", self.display_text)
@@ -555,7 +558,7 @@ class DeskHint:
     def inline_text_modified(self, _event):
         if self.editing_text and self.editor.edit_modified():
             self.editor.edit_modified(False)
-            if self.edit_effect != DEFAULT_TEXT_EFFECT:
+            if self.edit_color is not None or self.edit_effect != DEFAULT_TEXT_EFFECT:
                 self.preview_inline_effect()
             self.measure_inline_text()
 
@@ -572,24 +575,28 @@ class DeskHint:
         font = self.content.font
         if (font.cget("weight"), font.cget("slant")) != (weight, slant):
             font.configure(weight=weight, slant=slant)
-        if effect == "comic":
-            tag = self.preview_color_tag(COMIC_TEXT_INK)
-            self.editor.tag_add(tag, "1.0", "end-1c")
-        elif effect == "wave":
-            tag = self.preview_color_tag(wave_color(self.visual_theme))
-            self.editor.tag_add(tag, "1.0", "end-1c")
-        elif effect == "jelly":
+        if effect == "jelly":
             offset = hue = 0
             for glyph in glyph_clusters(text):
                 end = offset + len(glyph)
                 if not glyph.isspace():
-                    tag = self.preview_color_tag(jelly_color(hue))
+                    tag = self.preview_color_tag(jelly_color(hue, self.edit_color))
                     self.editor.tag_add(tag, f"1.0+{offset}c", f"1.0+{end}c")
                     hue += 1
                 offset = end
+        else:
+            color = self.edit_color
+            if color is None and effect == "comic":
+                color = COMIC_TEXT_INK
+            elif color is None and effect == "wave":
+                color = wave_color(self.visual_theme)
+            if color is not None:
+                tag = self.preview_color_tag(color)
+                self.editor.tag_add(tag, "1.0", "end-1c")
         self.editor.tag_raise("sel")
 
     def preview_color_tag(self, color):
+        color = visible_text_color(color)
         tag = f"effect_{color[1:]}"
         if tag not in self.effect_tags:
             self.editor.tag_configure(tag, foreground=color)
@@ -608,6 +615,16 @@ class DeskHint:
         if not self.editing_text:
             return
         self.close_menu()
+        if kind == "color":
+            def select(color):
+                self.close_menu(restore_focus=False)
+                self.set_inline_option("color", color)
+
+            self.menu = ColorPicker(self.root, anchor, self.visual_theme, self.edit_color,
+                                    preview=lambda value: self.show_inline_preview("color", value),
+                                    restore=self.clear_inline_preview, commit=select, close=self.close_menu)
+            self.menu.bind("<Button-3>", self.save_on_right_click)
+            return
         if kind == "font":
             selected = self.edit_font
             options = font_options(self.root).items()
@@ -626,6 +643,7 @@ class DeskHint:
         """Render the draft with the hovered candidate while the menu keeps focus."""
         font = value if kind == "font" else self.edit_font
         effect = value if kind == "effect" else self.edit_effect
+        color = value if kind == "color" else self.edit_color
         theme = self.visual_theme
         if self.preview_origin is None:
             self.preview_origin = (win_api.window_position(self.root), self.overlay_width(),
@@ -640,6 +658,7 @@ class DeskHint:
         canvas.set_view(self.content.layout_width - pad, self.max_content)
         canvas.set_scale(self.edit_scale.get())
         canvas.set_font_family(font)
+        canvas.set_text_color(color)
         canvas.set_text_effect(effect, animate=not self.reduce_motion)
         height = max(edit_height, canvas.render(self.editor.get("1.0", "end-1c"), plain=True))
         width = max(edit_width, canvas.fitted_width + pad)
@@ -667,7 +686,10 @@ class DeskHint:
             self.edit_font = value
             self.content.set_font_family(value)
         else:
-            self.edit_effect = value
+            if kind == "color":
+                self.edit_color = normalize_text_color(value)
+            else:
+                self.edit_effect = value
             self.preview_inline_effect()
         self.measure_inline_text()
         self.focus_editor()
@@ -766,6 +788,7 @@ class DeskHint:
                 updated["fallback"] = text
             updated["font_family"] = self.edit_font
             updated["text_effect"] = self.edit_effect
+            updated["text_color"] = self.edit_color
         updated["widget_scale"] = round(self.edit_scale.get(), 2)
         updated["theme"] = self.styles[self.style_picker.current()]
         if self.editing_text:
@@ -809,6 +832,7 @@ class DeskHint:
         self.apply_palette(self.theme)
         self.content.font.configure(weight="normal", slant="roman")
         self.content.set_font_family(self.config["font_family"])
+        self.content.set_text_color(self.config["text_color"])
         self.content.set_text_effect(self.config["text_effect"], animate=not self.reduce_motion)
         self.content.set_scale(self.widget_scale)
         if self.position is not None:

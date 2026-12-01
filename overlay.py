@@ -23,6 +23,11 @@ TIMER_CLOCK_SIZE = 38
 INK_ROLES = {"body": "text", "clock": "text", "key": "accent_ink", "muted": "muted"}
 
 
+def visible_text_color(color):
+    """Keep text visible when the selected color matches the window's transparency key."""
+    return "#898989" if color and color.lower() == TEXT_KEY else color
+
+
 def groups(text):
     """Blank lines separate groups; pipe or legacy wide spaces split columns."""
     return [block.splitlines() for block in re.split(r"\n\s*\n", text.strip()) if block.strip()]
@@ -71,6 +76,7 @@ class HintList(tk.Canvas):
         self.max_height = 520
         self.content_height = 1
         self.text_effect = "plain"
+        self.text_color = None
         self.jelly = JellyText(self)
         self.raster = RasterSurface(self)
         self.effect_renderers = {"wave": WaveText(self), "jelly": self.jelly,
@@ -107,6 +113,9 @@ class HintList(tk.Canvas):
         self.configure(bg=TEXT_KEY if self.transparent else theme["panel"])
         for tag, role in INK_ROLES.items():
             self.itemconfigure(tag, fill=theme[role])
+        if self.text_color:
+            color = visible_text_color(self.text_color) if self.transparent else self.text_color
+            self.itemconfigure("note_ink", fill=color)
         if self.gear is not None:
             self.gear.theme = theme
             self.gear.configure(bg=self.cget("bg"))
@@ -175,6 +184,15 @@ class HintList(tk.Canvas):
             renderer.animated = animate
         return self._reflow()
 
+    def set_text_color(self, color):
+        """Set a note's #RRGGBB color, or use None for the style's default."""
+        if color == self.text_color:
+            return min(self.content_height, self.max_height)
+        self.text_color = color
+        if self.timer_content is not None:
+            return min(self.content_height, self.max_height)
+        return self._reflow()
+
     def _reflow(self):
         scroll = self.yview()[0]
         if self.timer_content is not None:
@@ -192,14 +210,18 @@ class HintList(tk.Canvas):
         return self.layout_width - self.right_padding(padding)
 
     def _draw_note_text(self, x, y, text, width, font, role, effect):
+        color = self.text_color if role in ("body", "key") else None
+        if self.transparent:
+            color = visible_text_color(color)
         renderer = self.effect_renderers.get(effect)
         if renderer:
-            return renderer.draw(text, x, y, width, font, self.theme)
+            return renderer.draw(text, x, y, width, font, self.theme, color=color)
         if effect == "comic":
-            item = draw_comic_text(self, x, y, text=text, font=font, width=width)
+            item = draw_comic_text(self, x, y, text=text, font=font, width=width, color=color)
             return self.bbox(item)[3]
-        item = self.create_text(x, y, text=text, anchor="nw", width=width, fill=self.theme[INK_ROLES[role]],
-                                font=font, tags=role)
+        tags = (role, "note_ink") if role in ("body", "key") else (role,)
+        item = self.create_text(x, y, text=text, anchor="nw", width=width,
+                                fill=color or self.theme[INK_ROLES[role]], font=font, tags=tags)
         return self.bbox(item)[3]
 
     def render(self, text, *, plain=False):

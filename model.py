@@ -26,11 +26,20 @@ def initial_config():
     return {"version": 1, "position": None, "opacity": 1.0, "theme": DEFAULT_THEME,
             "font_family": DEFAULT_FONT_FAMILY,
             "text_effect": DEFAULT_TEXT_EFFECT,
+            "text_color": None,
             "mode": "fixed", "topmost": True,
             "widget": "text", "widget_scale": 1.0, "timers": DEFAULT_TIMER_SETTINGS.copy(),
             "fallback": DEFAULT_TEXT,
             "profiles": {"anki.exe": {"name": "Anki", "text":
                 ANKI_TEXT}}}
+
+
+def normalize_text_color(value):
+    if isinstance(value, str):
+        digits = value.strip().removeprefix("#").lower()
+        if len(digits) == 6 and all(digit in "0123456789abcdef" for digit in digits):
+            return f"#{digits}"
+    return None
 
 
 def validate(data):
@@ -85,6 +94,7 @@ def load_config(path):
     data = validate(json.loads(path.read_text(encoding="utf-8")))
     data["font_family"] = normalize_font_family(data.get("font_family"))
     data["text_effect"] = normalize_text_effect(data.get("text_effect"))
+    data["text_color"] = normalize_text_color(data.get("text_color"))
     if "widget" not in data and data["fallback"] == "双击这行文字开始编辑":
         data["fallback"] = DEFAULT_TEXT
     if "mode" not in data:
@@ -99,7 +109,8 @@ def load_config(path):
 def save_config(path, data):
     validate(data)
     data = {**data, "font_family": normalize_font_family(data.get("font_family")),
-            "text_effect": normalize_text_effect(data.get("text_effect"))}
+            "text_effect": normalize_text_effect(data.get("text_effect")),
+            "text_color": normalize_text_color(data.get("text_color"))}
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
