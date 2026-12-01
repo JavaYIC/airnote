@@ -222,7 +222,9 @@ class DeskHint:
         win_api.place_window(self.root, *self.position)
 
     def overlay_width(self):
-        return min(self.monitor_width, max(WIDTH, self.width)) if self.editing else self.width
+        if self.editing:
+            return min(self.monitor_width, max(WIDTH, self.width))
+        return self.content.fitted_width
 
     def overlay_height(self):
         if self.editing:
@@ -378,9 +380,10 @@ class DeskHint:
         self.name, self.display_text = name, text
         scope = name if timer is not None or not fixed else "拖动标题移动"
         self.scope.configure(text=scope[:12] + "…" if len(scope) > 12 else scope)
+        previous_width = self.content.fitted_width
         self.content.set_view(self.width, self.max_content)
         height = self.content.render_timer(name, text, hint) if timer is not None else self.content.render(text, plain=fixed)
-        if first_render or force or height != self.content_height:
+        if first_render or force or height != self.content_height or self.content.fitted_width != previous_width:
             self.content_height = height
             self.resize_overlay()
         if self.notice_timer is None and not self.editing:

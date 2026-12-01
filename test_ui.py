@@ -21,6 +21,45 @@ def descendants(widget):
 
 
 class WidgetTests(unittest.TestCase):
+    def test_read_window_and_hover_gear_follow_note_width(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            save_config(config_path, {**initial_config(), "fallback": "短句", "position": [180, 120]})
+            with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    root.update_idletasks()
+                    short_width = root.winfo_width()
+                    short_height = root.winfo_height()
+
+                    for text in ("一段不需要换行的文字", "达到当前宽度后会自动换行。" * 20, "短句"):
+                        hint.config["fallback"] = text
+                        hint.refresh_note()
+                        root.update_idletasks()
+                        width = root.winfo_width()
+                        self.assertEqual(width, hint.content.fitted_width)
+                        self.assertLessEqual(width, hint.width)
+                        if text == "短句":
+                            self.assertEqual(width, short_width)
+                        else:
+                            self.assertGreater(width, short_width)
+                        if text == "一段不需要换行的文字":
+                            self.assertEqual(root.winfo_height(), short_height)
+
+                        hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
+                        root.update_idletasks()
+                        self.assertTrue(hint.content.gear.winfo_ismapped())
+                        gap = hint.content.gear.winfo_x() - hint.content.bbox("all")[2]
+                        self.assertGreaterEqual(gap, 4)
+                        self.assertLessEqual(gap, 12)
+                        hint.content.update_gear_at(None, None)
+                        self.assertFalse(hint.content.gear.winfo_manager())
+                finally:
+                    root.destroy()
+
     def test_native_tray_messages_open_mode_chooser_and_menu_on_the_tk_loop(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"

@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.7.0
+
+- 悬停时，编辑齿轮贴近实际内容显示。
+- 悬浮组件按内容长短自动调整宽度。文字达到宽度上限后换行，长文仍可滚动。
+
 ## v0.6.0
 
 - 左键点击 Windows 托盘图标后，可选择倒计时、自定义文字或番茄钟。单击计时数字即可开始或暂停。

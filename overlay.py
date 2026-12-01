@@ -12,6 +12,7 @@ GAP = "#bdee63"
 TEXT_KEY = "#888888"
 GEAR_SIZE = 28
 GEAR_MARGIN = 4
+GEAR_GAP = 8
 GEAR_NEARBY = 20
 TIMER_CLOCK_SIZE = 38
 
@@ -106,6 +107,7 @@ class HintList(tk.Canvas):
         self.text = ""
         self.plain = False
         self.layout_width = WIDTH
+        self.fitted_width = WIDTH
         self.max_height = 520
         self.content_height = 1
         self.bind("<MouseWheel>", self._scroll)
@@ -130,7 +132,9 @@ class HintList(tk.Canvas):
     def set_view(self, width, max_height):
         self.layout_width = width
         self.max_height = max_height
-        self.configure(width=width)
+        if not self.transparent:
+            self.fitted_width = width
+            self.configure(width=width)
 
     def set_gear(self, command):
         if self.gear is None:
@@ -168,9 +172,11 @@ class HintList(tk.Canvas):
         self.yview_moveto(scroll)
         return height
 
+    def right_padding(self, padding):
+        return GEAR_SIZE + GEAR_MARGIN + GEAR_GAP if self.gear is not None else padding
+
     def content_right(self, padding):
-        reserved = GEAR_SIZE + GEAR_MARGIN if self.gear is not None else 0
-        return self.layout_width - padding - reserved
+        return self.layout_width - self.right_padding(padding)
 
     def render(self, text, *, plain=False):
         self.text = text
@@ -259,6 +265,15 @@ class HintList(tk.Canvas):
             total = max(total, GEAR_SIZE + 2 * GEAR_MARGIN)
         self.content_height = total
         visible = min(total, self.max_height)
-        self.configure(height=visible, scrollregion=(0, 0, self.layout_width, total))
+        self.fitted_width = self.layout_width
+        if self.transparent:
+            # Wrap at the layout cap, then remove unused space after the
+            # widest drawn line. A child gear does not contribute to this box.
+            bounds = self.bbox("all")
+            minimum = GEAR_SIZE + 2 * GEAR_MARGIN if self.gear is not None else 1
+            width = bounds[2] + self.right_padding(4) if bounds else minimum
+            self.fitted_width = min(self.layout_width, max(minimum, width))
+        self.configure(width=self.fitted_width, height=visible,
+                       scrollregion=(0, 0, self.fitted_width, total))
         self.yview_moveto(0)
         return visible
