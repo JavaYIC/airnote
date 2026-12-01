@@ -2,6 +2,10 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.12.0
+
+- AirNote 的 EXE、窗口和 Windows 托盘图标换成「墨点精灵」。梅紫色软陶逗号与浮起的小圆点呼应桌面上的悬浮文字。
+
 ## v0.11.0
 
 - 悬停在字体或样式选项上，桌面文字会实时预览。移开鼠标后恢复当前选项。

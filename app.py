@@ -25,7 +25,7 @@ import win_api
 APP_NAME = "AirNote"
 # Keep the original data folder so existing notes and settings load in AirNote.
 CONFIG_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "DeskHint" / "config.json"
-ICON = Path(__file__).resolve().parent / "assets" / "combo-styles" / "02-frosted-acrylic-app.ico"
+ICON = Path(__file__).resolve().parent / "assets" / "airnote.ico"
 EDITOR_CHROME = 116
 POPUP_WIDTH = 214
 TIMER_WIDTH = 248

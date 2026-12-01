@@ -10,8 +10,8 @@ from PyInstaller.utils.win32.versioninfo import (
     VSVersionInfo,
 )
 
-icon = 'assets/combo-styles/02-frosted-acrylic-app.ico'
-version = (0, 11, 0, 0)
+icon = 'assets/airnote.ico'
+version = (0, 12, 0, 0)
 version_label = '.'.join(map(str, version[:3]))
 metadata = VSVersionInfo(
     ffi=FixedFileInfo(
@@ -35,7 +35,7 @@ a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[(icon, 'assets/combo-styles')],
+    datas=[(icon, 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
