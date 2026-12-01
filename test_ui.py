@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import app
+from ascii_layer import WM_MOUSEWHEEL, WM_RBUTTONDOWN
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
@@ -394,7 +395,7 @@ class WidgetTests(unittest.TestCase):
                         self.assertTrue(items)
                         lines = canvas.effect_renderers["ascii"].lines
                         return (tuple(tuple(canvas.coords(item)) for item in items),
-                                tuple(canvas.tk.call(str(line.photo), "data", "-format", "png") for line in lines))
+                                tuple(line.frame.tobytes() for line in lines))
 
                     def assert_animated(canvas):
                         root.update_idletasks()
@@ -427,6 +428,8 @@ class WidgetTests(unittest.TestCase):
                         assert_animated(canvas)
                         geometry = root.geometry()
                         self.assertEqual(canvas.text, original["fallback"])
+                        self.assertTrue(renderer.layer.visible)
+                        self.assertFalse(canvas.find_withtag("ascii_raster_fallback"))
                         line = renderer.lines[0]
                         raster = line.raster
                         width, height = raster.width, raster.height
@@ -445,7 +448,11 @@ class WidgetTests(unittest.TestCase):
                         wait_frame(160)
                         self.assertGreater(renderer.hover, .2)
                         self.assertIsNotNone(renderer.pointer)
-                        canvas.event_generate("<Button-1>", x=local_x, y=local_y)
+                        pressed = local_x | (local_y << 16)
+                        layer = renderer.layer
+                        layer.handle_message(layer.hwnd, WM_LBUTTONDOWN, 1, pressed)
+                        layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, pressed)
+                        wait_frame()
                         self.assertTrue(renderer.ripples)
                         mouse.return_value = outside
                         wait_frame(800)
@@ -455,6 +462,7 @@ class WidgetTests(unittest.TestCase):
                     hint.toggle_hidden()
                     root.update_idletasks()
                     self.assertIsNone(renderer.job)
+                    self.assertFalse(renderer.layer.visible)
                     hint.show_overlay()
                     assert_animated(hint.content)
 
@@ -463,6 +471,36 @@ class WidgetTests(unittest.TestCase):
                     wait_frame()
                     self.assertEqual(snapshot(hint.content), rest)
                     self.assertIsNone(renderer.job)
+                    self.assertTrue(renderer.layer.visible)
+
+                    with patch.object(renderer.layer, "paint", return_value=False):
+                        renderer.resume()
+                        root.update_idletasks()
+                        self.assertFalse(renderer.layer.visible)
+                        self.assertTrue(canvas.find_withtag("ascii_raster_fallback"))
+                    renderer.resume()
+                    root.update_idletasks()
+                    self.assertTrue(renderer.layer.visible)
+                    self.assertFalse(canvas.find_withtag("ascii_raster_fallback"))
+
+                    layer = renderer.layer
+                    layer.handle_message(layer.hwnd, WM_RBUTTONDOWN, 0x02, 8 | (12 << 16))
+                    wait_frame()
+                    self.assertIsNotNone(hint.menu)
+                    hint.close_menu()
+
+                    with patch.object(layer, "paint", wraps=layer.paint) as painted:
+                        hint.preview_opacity(.7)
+                        root.update_idletasks()
+                        self.assertAlmostEqual(painted.call_args.kwargs["opacity"], .7, places=2)
+                        hint.preview_opacity(1.0)
+                    x, y = canvas.winfo_rootx() + 8, canvas.winfo_rooty() + 12
+                    screen_point = (x & 0xffff) | ((y & 0xffff) << 16)
+                    ctrl_wheel_down = 0x08 | ((-120 & 0xffff) << 16)
+                    layer.handle_message(layer.hwnd, WM_MOUSEWHEEL, ctrl_wheel_down, screen_point)
+                    wait_frame()
+                    self.assertEqual(load_config(config_path)["widget_scale"], 1.95)
+                    self.assertTrue(renderer.layer.visible)
                 finally:
                     root.destroy()
 

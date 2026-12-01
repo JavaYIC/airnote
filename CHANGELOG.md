@@ -2,6 +2,12 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.19.0
+
+- ASCII 悬浮文字采用 Windows 逐像素透明，浅色桌面上的细笔画和透明边缘更清楚。
+- 调整字形网格和沿轮廓变化的 RGB 彩边，字身更轻透，边缘亮色更明显。
+- ASCII 动画包含波浪、光标附近换符号和点击涟漪。关闭 Windows 动画效果时显示静态字形。
+
 ## v0.18.0
 
 - 按 React Bits ASCII Text 参考重做悬浮文字和菜单预览。文字由字符网格组成，加入字形扭曲、RGB 彩边和独立闪烁的字符。

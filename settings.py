@@ -552,7 +552,7 @@ class SettingsWindow(tk.Toplevel):
     def preview_opacity(self, _=None):
         value = self.opacity_var.get()
         self.opacity_label.configure(text=f"{value:.0%}")
-        self.owner.root.attributes("-alpha", round(value, 2))
+        self.owner.preview_opacity(round(value, 2))
 
     def commit_opacity(self):
         value = round(self.opacity_var.get(), 2)

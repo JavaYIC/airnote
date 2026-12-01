@@ -1081,8 +1081,12 @@ class DeskHint:
         if "theme" in changes:
             self.apply_theme()
         if "opacity" in changes and not self.editing:
-            self.root.attributes("-alpha", self.config["opacity"])
+            self.preview_opacity(self.config["opacity"])
         return True
+
+    def preview_opacity(self, opacity):
+        self.root.attributes("-alpha", opacity)
+        self.content.resume_effect()
 
     def quit(self):
         if self.editing:
