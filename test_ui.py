@@ -14,7 +14,8 @@ import app
 from color_picker import PRESET_COLORS
 from glyph_bitmap import Mask
 from raster_surface import WM_MOUSEWHEEL, WM_RBUTTONDOWN
-from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
+from hover_gear import (GEAR_ICON_INSET, GEAR_ICON_SIZE, GEAR_INK, GEAR_SIZE,
+                        WM_LBUTTONDOWN, WM_LBUTTONUP, fallback_gear_image, gear_pixels)
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
 from tech_raster import build_glyph
@@ -29,6 +30,19 @@ def descendants(widget):
 
 
 class WidgetTests(unittest.TestCase):
+    def test_hover_gear_has_contrast_and_transparent_padding(self):
+        size = (GEAR_SIZE, GEAR_SIZE)
+        pixels = gear_pixels(GEAR_INK, .55)
+        glyph = Image.frombytes("RGBa", size, pixels, "raw", "BGRa").convert("RGBA")
+        light = Image.alpha_composite(Image.new("RGBA", size, "white"), glyph)
+        dark = Image.alpha_composite(Image.new("RGBA", size, "#171719"), glyph)
+        self.assertGreater(sum(max(pixel[:3]) <= 180 for pixel in light.getdata()), 25)
+        self.assertGreater(sum(min(pixel[:3]) >= 85 for pixel in dark.getdata()), 25)
+        shadow = light.getpixel((GEAR_SIZE // 2, GEAR_ICON_INSET + GEAR_ICON_SIZE + 2))
+        self.assertLess(max(shadow[:3]), 246)
+        self.assertEqual(glyph.getpixel((0, 0))[3], 1)
+        self.assertEqual(set(fallback_gear_image(GEAR_INK).getchannel("A").getdata()), {0, 255})
+
     def test_read_window_and_hover_gear_follow_note_width(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"

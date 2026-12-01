@@ -2,6 +2,10 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.26.0
+
+- 悬停时出现的编辑齿轮从 16 增至 20 像素，采用深灰图形、细亮边和柔和阴影，方便在纯白与深色背景上辨认。
+
 ## v0.25.0
 
 - 提亮墨点精灵的身体颜色，改用饱和度更高的鲜橘色，让托盘和资源管理器里的图标更容易辨认。

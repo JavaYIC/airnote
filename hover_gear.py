@@ -1,13 +1,21 @@
 """The borderless edit control shown next to the desktop widget."""
 import ctypes
 from ctypes import wintypes
+from functools import lru_cache
 import tkinter as tk
+
+from PIL import Image, ImageFilter, ImageTk
 
 import win_api
 
-GEAR_SIZE = 28
-GEAR_ICON_SIZE = 16
+GEAR_SIZE = 32
+GEAR_ICON_SIZE = 20
 GEAR_ICON_INSET = (GEAR_SIZE - GEAR_ICON_SIZE) // 2
+GEAR_INK = "#3a414b"
+GEAR_HOVER_INK = "#303b49"
+GEAR_PRESSED_INK = "#242d38"
+GEAR_EDGE = "#d0d6df"
+GEAR_SHADOW = "#161b24"
 
 # Antialiased coverage for the selected rounded six-tooth outline.
 GEAR_MASK = (
@@ -47,18 +55,41 @@ user32.SetCapture.restype = wintypes.HWND
 user32.GetCapture.restype = wintypes.HWND
 
 
+def _tint(color, coverage):
+    image = Image.new("RGBA", coverage.size, color)
+    image.putalpha(coverage)
+    return image
+
+
+@lru_cache(maxsize=3)
+def gear_image(color):
+    size = len(GEAR_MASK)
+    glyph = Image.frombytes("L", (size, size), bytes(int(value, 16) * 17 for row in GEAR_MASK for value in row))
+    glyph = glyph.resize((GEAR_ICON_SIZE, GEAR_ICON_SIZE), Image.Resampling.LANCZOS)
+    coverage = Image.new("L", (GEAR_SIZE, GEAR_SIZE))
+    coverage.paste(glyph, (GEAR_ICON_INSET, GEAR_ICON_INSET))
+    edge = coverage.filter(ImageFilter.MaxFilter(3)).point(lambda alpha: round(alpha * .86))
+    shadow = Image.new("L", coverage.size)
+    shadow.paste(glyph, (GEAR_ICON_INSET, GEAR_ICON_INSET + 2))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(1.7)).point(lambda alpha: round(alpha * .62))
+    image = Image.alpha_composite(_tint(GEAR_SHADOW, shadow), _tint(GEAR_EDGE, edge))
+    return Image.alpha_composite(image, _tint(color, coverage))
+
+
+@lru_cache(maxsize=24)
 def gear_pixels(color, opacity):
-    # Alpha 1 keeps the center and surrounding target clickable on Windows.
-    # Premultiplied neutral gray changes the background by at most one level.
-    pixels = bytearray(b"\x00\x00\x00\x01" * (GEAR_SIZE ** 2))
-    channels = bytes.fromhex(color.removeprefix("#"))[::-1]
-    for y, row in enumerate(GEAR_MASK, GEAR_ICON_INSET):
-        for x, coverage in enumerate(row, GEAR_ICON_INSET):
-            alpha = round(int(coverage, 16) * 17 * opacity)
-            if alpha:
-                offset = (y * GEAR_SIZE + x) * 4
-                pixels[offset:offset + 4] = bytes([round(channel * alpha / 255) for channel in channels] + [alpha])
-    return bytes(pixels)
+    image = gear_image(color).copy()
+    # A one-level alpha floor keeps the hollow center and padding clickable.
+    image.putalpha(image.getchannel("A").point(lambda alpha: max(1, round(alpha * opacity))))
+    return image.convert("RGBa").tobytes("raw", "BGRa")
+
+
+@lru_cache(maxsize=3)
+def fallback_gear_image(color):
+    # Tk blends partial alpha into the window's color key and leaves a halo.
+    image = gear_image(color).copy()
+    image.putalpha(image.getchannel("A").point(lambda alpha: 255 if alpha >= 55 else 0))
+    return image
 
 
 class GearLayer:
@@ -135,10 +166,9 @@ class HoverGear(tk.Canvas):
         super().__init__(parent, bg=parent.cget("bg"), borderwidth=0, highlightthickness=0,
                          width=GEAR_SIZE, height=GEAR_SIZE, cursor="hand2")
         self.command = command
-        self.theme = parent.theme
         self.layer = self.origin = self.surface = self.image = None
         self.hovered = self.pressed = False
-        self.glyph = self.create_image(GEAR_ICON_INSET, GEAR_ICON_INSET, anchor="nw", state="hidden")
+        self.glyph = self.create_image(0, 0, anchor="nw", state="hidden")
         self.bind("<ButtonPress-1>", self.press)
         self.bind("<ButtonRelease-1>", self.release)
         self.bind("<Destroy>", self.close)
@@ -161,8 +191,7 @@ class HoverGear(tk.Canvas):
         if self.origin is None:
             return
         pressed = self.pressed or self.layer.pressed
-        role = "accent" if pressed else "accent_ink" if self.hovered else "text"
-        color = self.theme[role]
+        color = GEAR_PRESSED_INK if pressed else GEAR_HOVER_INK if self.hovered else GEAR_INK
         opacity = float(self.winfo_toplevel().attributes("-alpha"))
         surface = (*self.origin, color, opacity)
         if surface == self.surface:
@@ -171,12 +200,7 @@ class HoverGear(tk.Canvas):
         if self.layer.show(*surface):
             self.itemconfigure(self.glyph, state="hidden")
             return
-        self.image = tk.PhotoImage(master=self, width=GEAR_ICON_SIZE, height=GEAR_ICON_SIZE)
-        self.image.put(color, to=(0, 0, GEAR_ICON_SIZE, GEAR_ICON_SIZE))
-        for y, row in enumerate(GEAR_MASK):
-            for x, coverage in enumerate(row):
-                if int(coverage, 16) < 3:
-                    self.image.transparency_set(x, y, True)
+        self.image = ImageTk.PhotoImage(fallback_gear_image(color), master=self)
         self.itemconfigure(self.glyph, image=self.image, state="normal")
 
     def press(self, _event):

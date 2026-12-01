@@ -117,9 +117,7 @@ class HintList(tk.Canvas):
             color = visible_text_color(self.text_color) if self.transparent else self.text_color
             self.itemconfigure("note_ink", fill=color)
         if self.gear is not None:
-            self.gear.theme = theme
             self.gear.configure(bg=self.cget("bg"))
-            self.gear.paint()
 
     def set_view(self, width, max_height):
         self.layout_width = width
