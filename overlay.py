@@ -3,7 +3,9 @@ import re
 import tkinter as tk
 import tkinter.font as tkfont
 
+from comic_text import draw_comic_text
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
+from text_effects import JellyText, supports_jelly
 from themes import FONT_BODY, FONT_FLOATING, get_theme, resolve_font_family
 
 WIDTH = 392
@@ -15,6 +17,7 @@ GEAR_MARGIN = 4
 GEAR_GAP = 8 - GEAR_ICON_INSET
 GEAR_NEARBY = 20
 TIMER_CLOCK_SIZE = 38
+INK_ROLES = {"body": "text", "clock": "text", "key": "accent_ink", "muted": "muted"}
 
 
 def groups(text):
@@ -64,8 +67,16 @@ class HintList(tk.Canvas):
         self.fitted_width = WIDTH
         self.max_height = 520
         self.content_height = 1
+        self.text_effect = "plain"
+        self.jelly = JellyText(self)
         self.bind("<MouseWheel>", self._scroll)
-        self.bind("<Unmap>", lambda _event: self.update_gear_at(None, None))
+        self.bind("<Map>", lambda _event: self.jelly.resume())
+        self.bind("<Unmap>", self._unmap)
+        self.bind("<Destroy>", lambda _event: self.jelly.clear())
+
+    def _unmap(self, _event):
+        self.jelly.stop()
+        self.update_gear_at(None, None)
 
     def _scroll(self, event):
         if event.delta:
@@ -76,7 +87,7 @@ class HintList(tk.Canvas):
     def set_theme(self, theme):
         self.theme = theme
         self.configure(bg=TEXT_KEY if self.transparent else theme["panel"])
-        for tag, role in (("body", "text"), ("clock", "text"), ("key", "accent_ink"), ("muted", "muted")):
+        for tag, role in INK_ROLES.items():
             self.itemconfigure(tag, fill=theme[role])
         if self.gear is not None:
             self.gear.theme = theme
@@ -134,6 +145,16 @@ class HintList(tk.Canvas):
         self.timer_caption.configure(family=family)
         return self._reflow()
 
+    def set_text_effect(self, effect, *, animate=True):
+        """Apply the selected glyph effect without changing the authored text."""
+        if effect not in ("plain", "jelly", "comic"):
+            effect = "plain"
+        if effect == self.text_effect and animate == self.jelly.animated:
+            return min(self.content_height, self.max_height)
+        self.text_effect = effect
+        self.jelly.animated = animate
+        return self._reflow()
+
     def _reflow(self):
         scroll = self.yview()[0]
         if self.timer_content is not None:
@@ -150,10 +171,21 @@ class HintList(tk.Canvas):
     def content_right(self, padding):
         return self.layout_width - self.right_padding(padding)
 
+    def _draw_note_text(self, x, y, text, width, font, role, effect):
+        if effect == "jelly":
+            return self.jelly.draw(text, x, y, width, font)
+        if effect == "comic":
+            item = draw_comic_text(self, x, y, text=text, font=font, width=width)
+            return self.bbox(item)[3]
+        item = self.create_text(x, y, text=text, anchor="nw", width=width, fill=self.theme[INK_ROLES[role]],
+                                font=font, tags=role)
+        return self.bbox(item)[3]
+
     def render(self, text, *, plain=False):
         self.text = text
         self.plain = plain
         self.timer_content = self.timer_layout = None
+        self.jelly.clear()
         self.delete("all")
         width = self.layout_width
         has_text = bool(text.strip())
@@ -162,13 +194,14 @@ class HintList(tk.Canvas):
         padding = 4 if self.transparent else 16
         min_height = 1 if self.transparent else 102
         left, right = padding, self.content_right(padding)
+        effect = self.text_effect if self.transparent and has_text else "plain"
+        if effect == "jelly" and not supports_jelly(text):
+            effect = "plain"
         if plain:
             value = text if has_text else "便签为空，点击编辑添加文字。"
-            label = self.create_text(left, 2 if self.transparent else 14,
-                                     text=value, anchor="nw", width=right - left,
-                                     fill=self.theme["text"] if has_text else self.theme["muted"],
-                                     font=self.font, tags="body" if has_text else "muted")
-            return self.fit(max(min_height, self.bbox(label)[3] + padding))
+            bottom = self._draw_note_text(left, 2 if self.transparent else 14, value, right - left,
+                                          self.font, "body" if has_text else "muted", effect)
+            return self.fit(max(min_height, bottom + padding))
         blocks = groups(text)
         if not blocks:
             blocks = [["暂无内容，点击编辑添加提示。"]]
@@ -188,17 +221,13 @@ class HintList(tk.Canvas):
                 top = y if self.transparent else y + 7
                 row_bottom = top + self.font.metrics("linespace")
                 if key:
-                    item = self.create_text(left, top, text=key, anchor="nw",
-                                            width=key_width, fill=self.theme["accent_ink"],
-                                            font=self.key_font, tags="key")
-                    row_bottom = max(row_bottom, self.bbox(item)[3])
+                    bottom = self._draw_note_text(left, top, key, key_width, self.key_font, "key", effect)
+                    row_bottom = max(row_bottom, bottom)
                 if description:
                     x = description_x if key else left
-                    item = self.create_text(x, top, text=description, anchor="nw",
-                                            width=right - x,
-                                            fill=self.theme["text"] if has_text else self.theme["muted"],
-                                            font=self.font, tags="body" if has_text else "muted")
-                    row_bottom = max(row_bottom, self.bbox(item)[3])
+                    bottom = self._draw_note_text(x, top, description, right - x, self.font,
+                                                  "body" if has_text else "muted", effect)
+                    row_bottom = max(row_bottom, bottom)
                 y = max(y + 32, row_bottom + (4 if self.transparent else 7))
         return self.fit(max(min_height, y + padding))
 
@@ -210,6 +239,7 @@ class HintList(tk.Canvas):
             self.itemconfigure("clock", text=clock)
             return min(self.content_height, self.max_height)
         self.timer_layout = layout
+        self.jelly.clear()
         self.delete("all")
         padding = 4 if self.transparent else 16
         available = self.content_right(padding) - padding
@@ -248,4 +278,5 @@ class HintList(tk.Canvas):
         self.configure(width=self.fitted_width, height=visible,
                        scrollregion=(0, 0, self.fitted_width, total))
         self.yview_moveto(0)
+        self.jelly.resume()
         return visible

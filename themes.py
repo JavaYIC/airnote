@@ -156,6 +156,18 @@ THEMES = {
 }
 
 THEME_NAMES = {key: theme["name"] for key, theme in THEMES.items()}
+DEFAULT_TEXT_EFFECT = "plain"
+TEXT_EFFECT_NAMES = {
+    DEFAULT_TEXT_EFFECT: "普通文字",
+    "comic": "漫画风格文字",
+    "jelly": "果冻拉伸文字",
+}
+
+
+def normalize_text_effect(effect):
+    if isinstance(effect, str) and effect in TEXT_EFFECT_NAMES:
+        return effect
+    return DEFAULT_TEXT_EFFECT
 
 
 def get_theme(theme_id=DEFAULT_THEME):

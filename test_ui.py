@@ -308,6 +308,44 @@ class WidgetTests(unittest.TestCase):
                 finally:
                     root.destroy()
 
+    def test_text_effect_selection_previews_and_saves_separately_from_theme(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            save_config(config_path, {**initial_config(), "fallback": "BOOM！ 彩色文字", "theme": "paper"})
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=False)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    for effect, label in (("comic", "漫画风格文字"), ("jelly", "果冻拉伸文字")):
+                        hint.begin_edit()
+                        hint.format_bar.buttons["style"].invoke()
+                        choice = next(widget for widget in descendants(hint.menu)
+                                      if isinstance(widget, tk.Button) and widget.cget("text").strip().endswith(label))
+                        choice.invoke()
+                        self.assertTrue(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
+                        self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
+                        self.assertIsNotNone(hint.format_bar)
+                        hint.save_on_right_click(None)
+                        self.assertEqual(load_config(config_path)["text_effect"], effect)
+                        self.assertEqual(load_config(config_path)["theme"], "paper")
+                        self.assertFalse(hint.editing)
+                        self.assertEqual(hint.content.text, "BOOM！ 彩色文字")
+                        self.assertGreater(len(hint.content.find_all()), 1)
+                    hint.begin_edit()
+                    hint.set_inline_option("effect", "plain")
+                    self.assertFalse(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
+                    hint.finish_edit()
+                    self.assertEqual(load_config(config_path)["text_effect"], "jelly")
+                    hint.change_widget("countdown")
+                    self.assertEqual(hint.display_text, "05:00")
+                    self.assertEqual(len(hint.content.find_withtag("clock")), 1)
+                finally:
+                    root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()
