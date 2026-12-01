@@ -3,16 +3,16 @@ import re
 import tkinter as tk
 import tkinter.font as tkfont
 
-from themes import FONT_BODY, FONT_FLOATING, RADIUS_SMALL, get_theme
+from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
+from themes import FONT_BODY, FONT_FLOATING, get_theme
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
 # color-keyed glyph edges neutral when Windows anti-aliases them.
 GAP = "#bdee63"
 TEXT_KEY = "#888888"
-GEAR_SIZE = 28
 GEAR_MARGIN = 4
-GEAR_GAP = 8
+GEAR_GAP = 8 - GEAR_ICON_INSET
 GEAR_NEARBY = 20
 TIMER_CLOCK_SIZE = 38
 
@@ -42,52 +42,6 @@ def rounded(canvas, x, y, right, bottom, radius, **options):
         x, y + radius, x, y, x + radius, y,
         smooth=True, splinesteps=12, **options,
     )
-
-
-class HoverGear(tk.Canvas):
-    """A small viewport control with independent pointer bindings."""
-
-    def __init__(self, parent, command):
-        super().__init__(parent, bg=parent.cget("bg"), borderwidth=0, highlightthickness=0,
-                         width=GEAR_SIZE, height=GEAR_SIZE, cursor="hand2")
-        self.command = command
-        self.theme = parent.theme
-        self.hovered = self.pressed = False
-        self.face = rounded(self, 1, 1, GEAR_SIZE - 1, GEAR_SIZE - 1, RADIUS_SMALL)
-        self.glyph = self.create_text(GEAR_SIZE // 2, GEAR_SIZE // 2,
-                                      text="\ue713", font=("Segoe MDL2 Assets", -15))
-        self.paint()
-        self.bind("<Enter>", lambda _event: self.hover(True))
-        self.bind("<Leave>", lambda _event: self.hover(False))
-        self.bind("<ButtonPress-1>", self.press)
-        self.bind("<ButtonRelease-1>", self.release)
-
-    def paint(self):
-        role = "pressed" if self.pressed and self.hovered else "hover" if self.hovered else "surface"
-        self.itemconfigure(self.face, fill=self.theme[role], outline=self.theme["border"])
-        self.itemconfigure(self.glyph, fill=self.theme["text"])
-
-    def hover(self, hovered):
-        self.hovered = hovered
-        self.paint()
-
-    def press(self, _event):
-        self.pressed = True
-        self.paint()
-        return "break"
-
-    def release(self, event):
-        clicked = self.pressed and 0 <= event.x < GEAR_SIZE and 0 <= event.y < GEAR_SIZE
-        self.pressed = False
-        self.paint()
-        if clicked:
-            self.command(event)
-        return "break"
-
-    def hide(self):
-        self.place_forget()
-        self.pressed = False
-        self.hover(False)
 
 
 class HintList(tk.Canvas):
@@ -148,12 +102,16 @@ class HintList(tk.Canvas):
             return
         near = False
         if x is not None and y is not None and self.winfo_ismapped():
+            if gear.click_pending():
+                return
             left, top = self.winfo_rootx(), self.winfo_rooty()
             near = (left - GEAR_NEARBY <= x < left + self.winfo_width() + GEAR_NEARBY and
                     top - GEAR_NEARBY <= y < top + self.winfo_height() + GEAR_NEARBY)
         placed = bool(gear.winfo_manager())
-        if near and not placed:
-            gear.place(relx=1, x=-GEAR_MARGIN, y=GEAR_MARGIN, anchor="ne")
+        if near:
+            if not placed:
+                gear.place(relx=1, x=-GEAR_MARGIN, y=GEAR_MARGIN, anchor="ne")
+            gear.show_at(left + self.winfo_width() - GEAR_MARGIN - GEAR_SIZE, top + GEAR_MARGIN, x, y)
         elif placed and not near:
             gear.hide()
 

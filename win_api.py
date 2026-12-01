@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import queue
+import struct
 import threading
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -45,7 +46,9 @@ shcore.GetScaleFactorForMonitor.argtypes = [wintypes.HMONITOR, ctypes.POINTER(ct
 GA_ROOT = 2
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
+WS_POPUP = 0x80000000
 HWND_TOPMOST = wintypes.HWND(-1)
 HWND_NOTOPMOST = wintypes.HWND(-2)
 SWP_NOSIZE = 0x0001
@@ -61,11 +64,56 @@ DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_CAPTION_COLOR = 35
 DWMWA_TEXT_COLOR = 36
 
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class WindowClass(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT), ("procedure", WNDPROC),
+        ("class_extra", ctypes.c_int), ("window_extra", ctypes.c_int),
+        ("instance", wintypes.HINSTANCE), ("icon", wintypes.HICON),
+        ("cursor", wintypes.HANDLE), ("background", wintypes.HBRUSH),
+        ("menu", wintypes.LPCWSTR), ("name", wintypes.LPCWSTR),
+    ]
+
+
+kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+user32.RegisterClassW.argtypes = [ctypes.POINTER(WindowClass)]
+user32.RegisterClassW.restype = wintypes.ATOM
+user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p,
+]
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.DefWindowProcW.restype = LRESULT
+
 dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmSetWindowAttribute.argtypes = [
     wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
 ]
 dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+                                  ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
+gdi32.SelectObject.restype = wintypes.HANDLE
+gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+user32.UpdateLayeredWindow.argtypes = [
+    wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(wintypes.SIZE),
+    wintypes.HDC, ctypes.POINTER(wintypes.POINT), wintypes.COLORREF, ctypes.c_void_p, wintypes.DWORD,
+]
+user32.UpdateLayeredWindow.restype = wintypes.BOOL
 
 
 class MonitorInfo(ctypes.Structure):
@@ -223,6 +271,31 @@ def make_overlay(widget, *, activate=False, topmost=True):
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
     user32.SetWindowPos(hwnd, HWND_TOPMOST if topmost else HWND_NOTOPMOST, 0, 0, 0, 0,
                         SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED)
+
+
+def paint_layered(hwnd, x, y, size, pixels):
+    """Position a small overlay and paint a premultiplied BGRA surface."""
+    dc = gdi32.CreateCompatibleDC(None)
+    if not dc:
+        return False
+    # A top-down 32-bit DIB uses the same row order as the supplied pixels.
+    header = struct.pack("<IiiHHIIiiII", 40, size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+    bits = ctypes.c_void_p()
+    bitmap = gdi32.CreateDIBSection(dc, header, 0, ctypes.byref(bits), None, 0)
+    if not bitmap:
+        gdi32.DeleteDC(dc)
+        return False
+    previous_bitmap = gdi32.SelectObject(dc, bitmap)
+    try:
+        ctypes.memmove(bits, pixels, len(pixels))
+        return bool(user32.UpdateLayeredWindow(
+            hwnd, None, ctypes.byref(wintypes.POINT(x, y)), ctypes.byref(wintypes.SIZE(size, size)),
+            dc, ctypes.byref(wintypes.POINT()), 0, b"\x00\x00\xff\x01", 2,
+        ))
+    finally:
+        gdi32.SelectObject(dc, previous_bitmap)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(dc)
 
 
 def animations_enabled():

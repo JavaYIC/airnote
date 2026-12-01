@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import app
+from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
 from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
@@ -52,11 +53,23 @@ class WidgetTests(unittest.TestCase):
                         hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
                         root.update_idletasks()
                         self.assertTrue(hint.content.gear.winfo_ismapped())
-                        gap = hint.content.gear.winfo_x() - hint.content.bbox("all")[2]
+                        gap = hint.content.gear.winfo_x() + GEAR_ICON_INSET - hint.content.bbox("all")[2]
                         self.assertGreaterEqual(gap, 4)
                         self.assertLessEqual(gap, 12)
                         hint.content.update_gear_at(None, None)
                         self.assertFalse(hint.content.gear.winfo_manager())
+
+                    # The actual native surface receives clicks in the hollow center.
+                    hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
+                    layer = hint.content.gear.layer
+                    self.assertTrue(layer.visible)
+                    center = GEAR_SIZE // 2
+                    point = center | (center << 16)
+                    layer.handle_message(layer.hwnd, WM_LBUTTONDOWN, 1, point)
+                    layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, point)
+                    hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
+                    self.assertTrue(hint.editing)
+                    self.assertFalse(layer.visible)
                 finally:
                     root.destroy()
 

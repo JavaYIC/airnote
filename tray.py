@@ -3,10 +3,9 @@ import ctypes
 from ctypes import wintypes
 from time import monotonic
 
-from win_api import WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, kernel32, user32
+from win_api import WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WindowClass, kernel32, user32
 
 
-WS_POPUP = 0x80000000
 WM_CONTEXTMENU = 0x007B
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
@@ -25,20 +24,6 @@ IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x10
 SM_CXSMICON = 49
 SM_CYSMICON = 50
-
-LRESULT = ctypes.c_ssize_t
-WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-
-class WindowClass(ctypes.Structure):
-    _fields_ = [
-        ("style", wintypes.UINT), ("procedure", WNDPROC),
-        ("class_extra", ctypes.c_int), ("window_extra", ctypes.c_int),
-        ("instance", wintypes.HINSTANCE), ("icon", wintypes.HICON),
-        ("cursor", wintypes.HANDLE), ("background", wintypes.HBRUSH),
-        ("menu", wintypes.LPCWSTR), ("name", wintypes.LPCWSTR),
-    ]
-
 
 class NotifyIconData(ctypes.Structure):
     _fields_ = [
@@ -59,26 +44,12 @@ class NotifyIconIdentifier(ctypes.Structure):
     ]
 
 
-kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-kernel32.GetModuleHandleW.restype = wintypes.HMODULE
-user32.RegisterClassW.argtypes = [ctypes.POINTER(WindowClass)]
-user32.RegisterClassW.restype = wintypes.ATOM
-user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
 user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
 user32.RegisterWindowMessageW.restype = wintypes.UINT
-user32.CreateWindowExW.argtypes = [
-    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
-    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p,
-]
-user32.CreateWindowExW.restype = wintypes.HWND
-user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-user32.DefWindowProcW.restype = LRESULT
 user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
                              ctypes.c_int, ctypes.c_int, wintypes.UINT]
 user32.LoadImageW.restype = wintypes.HANDLE
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-user32.DestroyWindow.argtypes = [wintypes.HWND]
 user32.DestroyIcon.argtypes = [wintypes.HICON]
 
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
