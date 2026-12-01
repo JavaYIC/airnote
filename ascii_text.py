@@ -1,14 +1,16 @@
 """Render the note itself as a field of tiny typewriter symbols."""
 
 from functools import lru_cache
-from math import ceil, cos, hypot, sin, tau
+from math import ceil, cos, exp, hypot, sin, tau
+from random import Random
 from time import monotonic
 import tkinter.font as tkfont
 from typing import NamedTuple
 
-from ascii_palette import ascii_palette
+from ascii_palette import ascii_palette, sparkle_palette
 from glyph_bitmap import text_mask
 from text_effects import _wrapped_rows
+from themes import mix_color
 
 
 FRAME_MS = 34
@@ -17,11 +19,14 @@ WAVE_SECONDS = 1.65
 WAVE_LIFT = 6
 WAVE_DRIFT = 2
 CELLS_PER_STRIP = 6
-ALTERNATE_SYMBOLS = str.maketrans(".:+x#", ",;=o@")
-HOVER_SYMBOLS = tuple(str.maketrans(".:+x#", symbols) for symbols in ("';*%@", "-;=X&", ",~+o$"))
+CELL_SYMBOLS = " .:;=+"
+ALTERNATE_SYMBOLS = str.maketrans(CELL_SYMBOLS[1:], "',:=x")
+HOVER_SYMBOLS = tuple(str.maketrans(CELL_SYMBOLS[1:], symbols) for symbols in ("';i=*", "-:t+%", ",~:x#"))
 HOVER_HZ = 14
-HOVER_FADE = .74
+HOVER_DECAY_SECONDS = .113
 HOVER_TAIL = .055
+SPARK_INTERVAL = .055
+SPARK_LIMIT = 48
 MAX_SAMPLE_PIXELS = 1_800_000
 MAX_ANIMATED_STRIPS = 1400
 
@@ -31,7 +36,19 @@ class SymbolStrip(NamedTuple):
     band: int
     x: float
     y: float
+    left: int
     frames: tuple[str, ...]
+
+
+class Spark(NamedTuple):
+    item: int
+    band: int
+    x: int
+    y: float
+    born: float
+    duration: float
+    color: str
+    core: tuple[int, int] | None
 
 
 @lru_cache(maxsize=192)
@@ -48,7 +65,7 @@ def _symbol_rows(text, family, size, columns, column_pitch, row_pitch):
         for left, right in zip(edges, edges[1:]):
             coverage = sum(sum(mask.pixels[base + left:base + right]) for base in source)
             density = coverage / ((right - left) * len(source))
-            symbols.append(" .:+x#"[min(5, int((density + 20) / 43))])
+            symbols.append(CELL_SYMBOLS[min(5, int((density + 16) / 45))])
         rows.append("".join(symbols))
     return tuple(rows)
 
@@ -56,7 +73,7 @@ def _symbol_rows(text, family, size, columns, column_pitch, row_pitch):
 def _light_level(band, phase):
     distance = abs(band - phase) % LIGHT_BANDS
     distance = min(distance, LIGHT_BANDS - distance)
-    return max(0, 5 - round(distance * 1.4))
+    return max(3, 5 - round(distance * 1.4))
 
 
 class AsciiText:
@@ -64,7 +81,8 @@ class AsciiText:
 
     def __init__(self, canvas):
         self.canvas = canvas
-        self.symbol_font = tkfont.Font(root=canvas, family="Consolas", size=-6, weight="bold")
+        self.symbol_font = tkfont.Font(root=canvas, family="Consolas", size=-6)
+        self.spark_font = tkfont.Font(root=canvas, family="Consolas", size=-6, weight="bold")
         self.column_pitch = max(1, self.symbol_font.measure("#"))
         self.row_pitch = 4
         self.layout_fonts = {}
@@ -73,12 +91,17 @@ class AsciiText:
         self.scrambled_band = None
         self.hovered = {}
         self.hover_radius = 32
+        self.random = Random()
+        self.sparkles = []
+        self.next_spark = 0
+        self.spark_colors = ()
         self.strip_count = 0
         self.sample_budget = MAX_SAMPLE_PIXELS
         self.palette = ()
         self.animated = True
         self.job = None
         self.start = monotonic()
+        self.last_frame = 0
 
     def clear(self):
         self.stop()
@@ -87,9 +110,12 @@ class AsciiText:
         self.scrambled_band = None
         self.hovered.clear()
         self.hover_radius = 32
+        self.sparkles.clear()
+        self.next_spark = 0
         self.sample_budget = MAX_SAMPLE_PIXELS
         self.strip_count = 0
         self.start = monotonic()
+        self.last_frame = 0
 
     def stop(self):
         if self.job is not None:
@@ -132,11 +158,12 @@ class AsciiText:
                         near[strip] = falloff * falloff * (3 - 2 * falloff)
         return near
 
-    def _pointer_frame(self, elapsed):
+    def _pointer_frame(self, elapsed, frame_time):
         near = self._near_cursor()
         tick = int(elapsed * HOVER_HZ)
+        decay = exp(-frame_time / HOVER_DECAY_SECONDS)
         for strip, (previous, _level, _frame) in self.hovered.items():
-            amount = max(near.get(strip, 0), previous * HOVER_FADE)
+            amount = max(near.get(strip, 0), previous * decay)
             if amount >= HOVER_TAIL:
                 near[strip] = amount
             else:
@@ -161,11 +188,67 @@ class AsciiText:
             next_hovered[strip] = amount, level, frame
         self.hovered = next_hovered
 
+    def _spark_frame(self, elapsed):
+        alive = []
+        for spark in self.sparkles:
+            progress = (elapsed - spark.born) / spark.duration
+            if progress >= 1:
+                self.canvas.delete(spark.item)
+                continue
+            level, dx, dy = self.bands[spark.band]
+            strength = min(1, progress / .18, (1 - progress) / .42)
+            ink = mix_color(self._ink(spark.band, level), spark.color, strength)
+            x, y = spark.x + dx, spark.y + dy
+            if spark.core:
+                width, height = spark.core
+                self.canvas.coords(spark.item, x, y, x + width, y + height)
+            else:
+                self.canvas.coords(spark.item, x, y)
+            self.canvas.itemconfigure(spark.item, fill=ink)
+            alive.append(spark)
+        self.sparkles = alive
+        if elapsed < self.next_spark:
+            return
+
+        self.next_spark = elapsed + SPARK_INTERVAL
+        top = self.canvas.canvasy(0)
+        bottom = self.canvas.canvasy(self.canvas.winfo_height())
+        visible = [strip for strips in self.strips.values() for strip in strips if top <= strip.y < bottom]
+        if not visible:
+            return
+        nearby = [strip for strip in self.hovered if self.hovered[strip][0] > .32 and top <= strip.y < bottom]
+        # A sparse resting glint, with a short trail of extra flashes under the mouse.
+        count = min(6, 2 + len(visible) // 42)
+        candidates = self.random.choices(visible, k=count)
+        if nearby:
+            candidates += self.random.choices(nearby, k=min(5, 1 + len(nearby) // 6))
+        for strip in candidates[:SPARK_LIMIT - len(self.sparkles)]:
+            symbols = strip.frames[0]
+            column = self.random.choice([index for index, symbol in enumerate(symbols) if symbol != " "])
+            x, y = strip.left + column * self.column_pitch, strip.y - 2
+            level, dx, dy = self.bands[strip.band]
+            color = self._ink(strip.band, level)
+            core = None
+            if self.random.random() < .6:
+                # A small solid core keeps the accent vivid at six-pixel type sizes.
+                x, y = x + 1, y + 1
+                core = (2, self.random.choice((2, 3)))
+                item = self.canvas.create_rectangle(x + dx, y + dy, x + dx + core[0], y + dy + core[1],
+                                                    outline="", fill=color, tags=("ascii_sparkle",))
+            else:
+                mark = self.random.choice((symbols[column], "+", ":"))
+                item = self.canvas.create_text(x + dx, y + dy, anchor="nw", font=self.spark_font,
+                                               text=mark, fill=color, tags=("ascii_sparkle",))
+            self.sparkles.append(Spark(item, strip.band, x, y, elapsed, self.random.uniform(.15, .28),
+                                       self.random.choice(self.spark_colors), core))
+
     def _draw_frame(self):
         self.job = None
         if not self.canvas.winfo_ismapped() or not self.animated:
             return
         elapsed = monotonic() - self.start
+        frame_time = elapsed - self.last_frame
+        self.last_frame = elapsed
         phase = (elapsed % WAVE_SECONDS) * LIGHT_BANDS / WAVE_SECONDS
         strength = min(1, elapsed / .18)
         for band, (last_level, last_x, last_y) in self.bands.items():
@@ -180,13 +263,15 @@ class AsciiText:
                 self.canvas.itemconfigure(f"{tag}&&!ascii_hover", fill=self._ink(band, level))
             self.bands[band] = (level, x, y)
         self._scramble(int(phase))
-        self._pointer_frame(elapsed)
+        self._pointer_frame(elapsed, frame_time)
+        self._spark_frame(elapsed)
         self.resume()
 
     def set_theme(self, theme):
         palette = ascii_palette(theme["mode"])
         if palette != self.palette:
             self.palette = palette
+            self.spark_colors = sparkle_palette(theme["mode"])
             for band, (level, _x, _y) in self.bands.items():
                 self.canvas.itemconfigure(f"ascii_band_{band}&&!ascii_hover", fill=self._ink(band, level))
             for strip, (_strength, level, _frame) in self.hovered.items():
@@ -223,7 +308,7 @@ class AsciiText:
                               *(strip.translate(chars) for chars in HOVER_SYMBOLS))
                     first_column = len(strip) - len(strip.lstrip())
                     center = left + (first_column + len(strip)) * self.column_pitch / 2
-                    self.strips.setdefault(band, []).append(SymbolStrip(item, band, center, top + 2, frames))
+                    self.strips.setdefault(band, []).append(SymbolStrip(item, band, center, top + 2, left, frames))
                     self.strip_count += 1
                     right = max(right, left + len(strip) * self.column_pitch)
         return right

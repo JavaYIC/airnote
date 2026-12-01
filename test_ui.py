@@ -435,6 +435,14 @@ class WidgetTests(unittest.TestCase):
                         self.assertGreater(right.x - left.x, 2 * renderer.hover_radius)
                         colors = {canvas.itemcget(strip.item, "fill") for strip in strips}
                         self.assertGreaterEqual(len(colors), 6)
+                        spark_items = set(canvas.find_withtag("ascii_sparkle"))
+                        self.assertTrue(spark_items)
+                        for _ in range(4):
+                            wait_frame()
+                            if spark_items.isdisjoint(canvas.find_withtag("ascii_sparkle")):
+                                break
+                        self.assertTrue(spark_items.isdisjoint(canvas.find_withtag("ascii_sparkle")))
+                        self.assertTrue(canvas.find_withtag("ascii_sparkle"))
 
                         def move_to(strip):
                             mouse.return_value = (canvas.winfo_rootx() + round(strip.x - canvas.canvasx(0)),
@@ -470,6 +478,7 @@ class WidgetTests(unittest.TestCase):
                     wait_frame()
                     self.assertEqual(snapshot(hint.content), rest)
                     self.assertIsNone(renderer.job)
+                    self.assertFalse(hint.content.find_withtag("ascii_sparkle"))
                 finally:
                     root.destroy()
 

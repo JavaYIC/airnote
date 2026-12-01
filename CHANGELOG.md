@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.17.0
+
+- ASCII 文字改用薄荷绿为主的配色，细小的彩色亮点分散在字形内，各自闪烁。
+- 鼠标经过时，光标附近的字符切换符号，闪光也更明显。波浪和透明底继续保留，关闭 Windows 动画效果后显示静态字形。
+
 ## v0.16.0
 
 - 鼠标划过桌面 ASCII 文字时，光标附近的符号和颜色会变化，移开后逐渐恢复。

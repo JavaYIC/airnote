@@ -1,43 +1,48 @@
-"""Readable spectrum ramps for ASCII text on light and dark desktops."""
+"""Soft green ASCII ink and the brighter colors used by individual glints."""
 
 from themes import mix_color
 
 
-SPECTRUM = {
+_INK_STOPS = {
     "light": (
-        "#b12662", "#b42c49", "#b13a30", "#a14c12",
-        "#8a5b03", "#746600", "#586b16", "#3a7034",
-        "#17734f", "#066e72", "#126c99", "#335db6",
-        "#514ac0", "#7540b1", "#8f38a1", "#a12d83",
+        ("#53775f", "#9ac49b", "#69bd84"),
+        ("#517567", "#9cc9ab", "#52bb91"),
+        ("#55786e", "#96c3b4", "#58b5a7"),
+        ("#60795c", "#a9c69a", "#89bc68"),
     ),
     "dark": (
-        "#ff82af", "#ff818a", "#ff9379", "#ffad69",
-        "#ffd06d", "#f0df72", "#d8e978", "#a7e789",
-        "#76e1ab", "#66ddcb", "#75d8fa", "#8dbdff",
-        "#aab0ff", "#c79cff", "#e093f8", "#f98ddd",
+        ("#6c9b7d", "#a5dabc", "#9bf7ae"),
+        ("#649c87", "#a5dec7", "#86f6bb"),
+        ("#679b92", "#a2d9cd", "#86f1d3"),
+        ("#7b9e70", "#bbdba9", "#c4f7a3"),
     ),
+}
+_SPARKLES = {
+    "light": ("#13d889", "#30dcb9", "#27b2d8", "#2377df", "#9650f0", "#a9c84a"),
+    "dark": ("#6affaa", "#6cffe2", "#82e8ff", "#79b5ff", "#d391ff", "#defa77"),
 }
 
 
-def _ramps(spectrum, contrast_ink, contrast_step):
+def _ramps(stops):
     ramps = []
-    for band, ink in enumerate(spectrum):
-        lit = spectrum[(band + 2) % len(spectrum)]
-        next_ink = spectrum[(band + 4) % len(spectrum)]
-        passive = tuple(mix_color(ink, lit, level / 5) for level in range(6))
-        # The cursor extends the shift and increases contrast against the desktop.
-        hover = tuple(mix_color(mix_color(lit, next_ink, level / 3), contrast_ink, level * contrast_step)
-                      for level in (1, 2, 3))
-        ramps.append(passive + hover)
+    for index, current in enumerate(stops):
+        following = stops[(index + 1) % len(stops)]
+        for band in range(4):
+            ink, sheen, mint = (mix_color(start, end, band / 4) for start, end in zip(current, following))
+            passive = tuple(mix_color(ink, sheen, level / 5) for level in range(6))
+            hover = tuple(mix_color(sheen, mint, level / 3) for level in (1, 2, 3))
+            ramps.append(passive + hover)
     return tuple(ramps)
 
 
-_PALETTES = {
-    "light": _ramps(SPECTRUM["light"], "#37243a", .08),
-    "dark": _ramps(SPECTRUM["dark"], "#fffaf0", .17),
-}
+_PALETTES = {mode: _ramps(stops) for mode, stops in _INK_STOPS.items()}
 
 
 def ascii_palette(mode):
-    """Return sixteen cyclic color bands with six passive and three hover shades."""
+    """Return sixteen green bands with six base and three hover shades."""
     return _PALETTES[mode]
+
+
+def sparkle_palette(mode):
+    """Return the brighter accents for a small subset of the ASCII marks."""
+    return _SPARKLES[mode]
