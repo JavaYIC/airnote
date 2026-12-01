@@ -6,7 +6,7 @@ from functools import lru_cache
 from math import dist
 from typing import NamedTuple
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageColor, ImageDraw
 
 
 class TechGlyph(NamedTuple):
@@ -18,9 +18,7 @@ class TechGlyph(NamedTuple):
             return self.solid
         if reveal >= 1:
             return self.outline
-        if self.solid.getpixel((0, 0))[:3] == self.outline.getpixel((0, 0))[:3]:
-            return Image.blend(self.solid, self.outline, reveal)
-        # Blend coverage and premultiplied colors together to avoid a gray halo.
+        # The outline has two inks, so blend their premultiplied coverage.
         return Image.blend(self.solid.convert("RGBa"), self.outline.convert("RGBa"), reveal).convert("RGBA")
 
 
@@ -91,22 +89,36 @@ def _dashes(path, pitch):
         yield (at(start), *path[bisect_right(lengths, start):bisect_left(lengths, end)], at(end))
 
 
-def _dashed_alpha(mask, paths, font_px):
-    # Fine dashes in a desktop label are subpixel strokes at their final size.
+def _dashed_outline(mask, paths, stroke, font_px):
     samples = 8
     size = mask.width, mask.height
-    surface = Image.new("L", (size[0] * samples, size[1] * samples))
-    draw = ImageDraw.Draw(surface)
-    pitch = max(1.5, min(6, font_px * .047))
-    stroke = max(.42, min(1.5, font_px * .01))
+    sample_size = (size[0] * samples, size[1] * samples)
+    core, edge = (Image.new("L", sample_size) for _ in range(2))
+    draw_core, draw_edge = ImageDraw.Draw(core), ImageDraw.Draw(edge)
+    pitch = max(3.5, min(9, font_px * .10))
+    thickness = max(.86, min(1.6, font_px * .022))
+    core_width = round(thickness * samples)
+    edge_width = round((thickness + .9) * samples)
     for path in paths:
         for dash in _dashes(path, pitch):
             points = [((x + .5) * samples - .5, (y + .5) * samples - .5) for x, y in dash]
-            draw.line(points, fill=255, width=round(stroke * samples), joint="curve")
-    # Restore dash cores after subpixel sampling and trim faint filter fringes.
-    return surface.resize(size, Image.Resampling.LANCZOS).point(
-        lambda coverage: min(255, round(max(0, coverage - 8) * 3.25))
-    )
+            draw_edge.line(points, fill=255, width=edge_width, joint="curve")
+            draw_core.line(points, fill=255, width=core_width, joint="curve")
+
+    colors = ImageColor.getrgb(stroke) if isinstance(stroke, str) else stroke
+    red, green, blue = colors[:3]
+    light_ink = red * .2126 + green * .7152 + blue * .0722 > 128
+    edge_color, edge_opacity = ("#14202b", .62) if light_ink else ("#f4f8fc", .48)
+    # Confine contrast to each dash so the spaces between them expose the desktop.
+    outline = Image.new("RGBA", size, edge_color)
+    outline.putalpha(edge.resize(size, Image.Resampling.LANCZOS).point(
+        lambda coverage: round(max(0, coverage - 12) * edge_opacity)
+    ))
+    foreground = Image.new("RGBA", size, stroke)
+    foreground.putalpha(core.resize(size, Image.Resampling.LANCZOS).point(
+        lambda coverage: min(255, round(max(0, coverage - 12) * 1.55))
+    ))
+    return Image.alpha_composite(outline, foreground)
 
 
 @lru_cache(maxsize=256)
@@ -118,6 +130,4 @@ def build_glyph(mask, ink, stroke, *, font_px):
     size = mask.width, mask.height
     solid = Image.new("RGBA", size, ink)
     solid.putalpha(Image.frombytes("L", size, mask.pixels))
-    outline = Image.new("RGBA", size, stroke)
-    outline.putalpha(_dashed_alpha(mask, paths, font_px))
-    return TechGlyph(solid, outline)
+    return TechGlyph(solid, _dashed_outline(mask, paths, stroke, font_px))

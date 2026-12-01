@@ -8,11 +8,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from PIL import Image
+
 import app
+from glyph_bitmap import Mask
 from raster_surface import WM_MOUSEWHEEL, WM_RBUTTONDOWN
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
+from tech_raster import build_glyph
 from themes import DEFAULT_FONT_FAMILY, TEXT_EFFECT_NAMES, font_options, get_theme, resolve_font_family
 from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
 
@@ -508,6 +512,23 @@ class WidgetTests(unittest.TestCase):
                     self.assertTrue(canvas.raster.layer.visible)
                 finally:
                     root.destroy()
+
+    def test_tech_fine_dashes_have_visible_cores_and_clear_gaps(self):
+        width, height = 24, 48
+        pixels = bytes(255 if 7 <= x < 17 and 5 <= y < 43 else 0
+                       for y in range(height) for x in range(width))
+        mask = Mask(width, height, pixels)
+        background = Image.new("RGBA", (width, height), "#fcfcfc")
+        for size in (20, 40):
+            with self.subTest(size=size):
+                glyph = build_glyph(mask, "#f5f5f5", "#f5f5f5", font_px=size)
+                outline = glyph.outline.getchannel("A")
+                vertical = [max(outline.getpixel((x, y)) for x in range(4, 10)) for y in range(10, 38)]
+                self.assertGreaterEqual(sum(coverage >= 220 for coverage in vertical), 5)
+                self.assertGreaterEqual(sum(coverage <= 8 for coverage in vertical), 4)
+                self.assertEqual(outline.getpixel((12, 24)), 0)
+                composed = Image.alpha_composite(background, glyph.outline).convert("L")
+                self.assertLess(composed.getextrema()[0], 214)
 
     def test_tech_outlines_one_glyph_and_returns_it_after_a_drag(self):
         with tempfile.TemporaryDirectory() as directory:
