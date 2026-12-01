@@ -2,6 +2,10 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.25.0
+
+- 提亮墨点精灵的身体颜色，改用饱和度更高的鲜橘色，让托盘和资源管理器里的图标更容易辨认。
+
 ## v0.24.0
 
 - AirNote 的托盘和 EXE 图标换成「蜜桃橙」配色，保留墨点精灵原来的表情、逗号轮廓和奶黄色圆点。
