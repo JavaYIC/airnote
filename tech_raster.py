@@ -1,0 +1,123 @@
+"""Rasterize fine, length-spaced dashes along the contours of native glyphs."""
+
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from functools import lru_cache
+from math import dist
+from typing import NamedTuple
+
+from PIL import Image, ImageDraw
+
+
+class TechGlyph(NamedTuple):
+    solid: Image.Image
+    outline: Image.Image
+
+    def frame(self, reveal):
+        if reveal <= 0:
+            return self.solid
+        if reveal >= 1:
+            return self.outline
+        if self.solid.getpixel((0, 0))[:3] == self.outline.getpixel((0, 0))[:3]:
+            return Image.blend(self.solid, self.outline, reveal)
+        # Blend coverage and premultiplied colors together to avoid a gray halo.
+        return Image.blend(self.solid.convert("RGBa"), self.outline.convert("RGBa"), reveal).convert("RGBA")
+
+
+@lru_cache(maxsize=192)
+def _contours(mask):
+    width, height, pixels = mask
+    peak = max(pixels, default=0)
+    if width < 3 or height < 3 or not peak:
+        return ()
+    level = min(127.5, peak // 2 + .5)
+    points, neighbors = {}, defaultdict(list)
+    for y in range(height - 1):
+        for x in range(width - 1):
+            start = y * width + x
+            nw, ne = pixels[start:start + 2]
+            sw, se = pixels[start + width:start + width + 2]
+            if max(nw, ne, sw, se) < level or min(nw, ne, sw, se) > level:
+                continue
+            sides = ((x, y, True, nw, ne), (x + 1, y, False, ne, se),
+                     (x, y + 1, True, sw, se), (x, y, False, nw, sw))
+            crossings = []
+            for sx, sy, horizontal, near, far in sides:
+                if (near > level) == (far > level):
+                    continue
+                key = sx, sy, horizontal
+                if key not in points:
+                    fraction = (level - near) / (far - near)
+                    points[key] = (sx + fraction, sy) if horizontal else (sx, sy + fraction)
+                crossings.append(key)
+            if len(crossings) == 4 and ((nw > level) != ((nw + ne + sw + se) / 4 > level)):
+                crossings = crossings[1:] + crossings[:1]
+            for first, second in zip(crossings[::2], crossings[1::2]):
+                neighbors[first].append(second)
+                neighbors[second].append(first)
+
+    paths = []
+    available = set(points)
+    while available:
+        first = min(available)
+        node, previous, path = first, None, []
+        while node in available:
+            available.remove(node)
+            path.append(points[node])
+            previous, node = node, next((step for step in neighbors[node] if step != previous), None)
+        if node == first and len(path) > 2:
+            path.append(path[0])
+            paths.append(tuple(path))
+    return tuple(paths)
+
+
+def _dashes(path, pitch):
+    lengths = [0.0]
+    for start, end in zip(path, path[1:]):
+        lengths.append(lengths[-1] + dist(start, end))
+    total = lengths[-1]
+    count = max(1, round(total / pitch))
+    period = total / count
+
+    def at(distance):
+        index = bisect_right(lengths, distance) - 1
+        fraction = (distance - lengths[index]) / (lengths[index + 1] - lengths[index])
+        x, y = path[index]
+        next_x, next_y = path[index + 1]
+        return x + (next_x - x) * fraction, y + (next_y - y) * fraction
+
+    for run in range(count):
+        start, end = run * period, (run + .57) * period
+        yield (at(start), *path[bisect_right(lengths, start):bisect_left(lengths, end)], at(end))
+
+
+def _dashed_alpha(mask, paths, font_px):
+    # Fine dashes in a desktop label are subpixel strokes at their final size.
+    samples = 8
+    size = mask.width, mask.height
+    surface = Image.new("L", (size[0] * samples, size[1] * samples))
+    draw = ImageDraw.Draw(surface)
+    pitch = max(1.5, min(6, font_px * .047))
+    stroke = max(.42, min(1.5, font_px * .01))
+    for path in paths:
+        for dash in _dashes(path, pitch):
+            points = [((x + .5) * samples - .5, (y + .5) * samples - .5) for x, y in dash]
+            draw.line(points, fill=255, width=round(stroke * samples), joint="curve")
+    # Restore dash cores after subpixel sampling and trim faint filter fringes.
+    return surface.resize(size, Image.Resampling.LANCZOS).point(
+        lambda coverage: min(255, round(max(0, coverage - 8) * 3.25))
+    )
+
+
+@lru_cache(maxsize=256)
+def build_glyph(mask, ink, stroke, *, font_px):
+    """Build true-RGBA solid and dashed poses of identical size from a glyph mask."""
+    paths = _contours(mask)
+    if not paths:
+        return None
+    size = mask.width, mask.height
+    solid = Image.new("RGBA", size, ink)
+    solid.putalpha(Image.frombytes("L", size, mask.pixels))
+    outline = Image.new("RGBA", size, stroke)
+    outline.putalpha(_dashed_alpha(mask, paths, font_px))
+    return TechGlyph(solid, outline)

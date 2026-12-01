@@ -100,7 +100,7 @@ class DeskHint:
         self.content.set_font_family(self.config["font_family"])
         self.content.set_text_effect(self.config["text_effect"], animate=not self.reduce_motion)
         self.content.set_gear(lambda _event: self.begin_edit())
-        self.content.bind("<ButtonRelease-1>", self.activate_content)
+        self.content.bind("<ButtonRelease-1>", self.activate_content, add="+")
         self.content.bind("<Button-3>", self.toggle_menu)
         self.content.bind("<Control-MouseWheel>", self.zoom_with_wheel)
 

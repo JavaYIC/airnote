@@ -2,6 +2,11 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.20.0
+
+- 优化「科技描边文字」。光标停留的单字渐变为细虚线轮廓，空闲时描边沿文字扫过。单击有轻微回弹，拖动松开后字形归位。
+- 科技描边采用 Windows 逐像素透明，浅色与深色桌面上的细线和字形边缘更清楚。关闭 Windows 动画效果时显示静态文字。
+
 ## v0.19.0
 
 - ASCII 悬浮文字采用 Windows 逐像素透明，浅色桌面上的细笔画和透明边缘更清楚。

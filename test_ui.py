@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import app
-from ascii_layer import WM_MOUSEWHEEL, WM_RBUTTONDOWN
+from raster_surface import WM_MOUSEWHEEL, WM_RBUTTONDOWN
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, WM_LBUTTONDOWN, WM_LBUTTONUP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
@@ -358,7 +358,11 @@ class WidgetTests(unittest.TestCase):
                         self.assertEqual(load_config(config_path)["theme"], "paper")
                         self.assertFalse(hint.editing)
                         self.assertEqual(hint.content.text, "BOOM！ 彩色文字")
-                        self.assertGreater(len(hint.content.find_all()), 1)
+                        if effect == "tech":
+                            root.update_idletasks()
+                            self.assertTrue(hint.content.raster.layer.visible)
+                        else:
+                            self.assertGreater(len(hint.content.find_all()), 1)
                     hint.begin_edit()
                     hint.set_inline_option("effect", "plain")
                     self.assertFalse(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
@@ -428,8 +432,8 @@ class WidgetTests(unittest.TestCase):
                         assert_animated(canvas)
                         geometry = root.geometry()
                         self.assertEqual(canvas.text, original["fallback"])
-                        self.assertTrue(renderer.layer.visible)
-                        self.assertFalse(canvas.find_withtag("ascii_raster_fallback"))
+                        self.assertTrue(canvas.raster.layer.visible)
+                        self.assertFalse(canvas.find_withtag("raster_fallback"))
                         line = renderer.lines[0]
                         raster = line.raster
                         width, height = raster.width, raster.height
@@ -449,7 +453,7 @@ class WidgetTests(unittest.TestCase):
                         self.assertGreater(renderer.hover, .2)
                         self.assertIsNotNone(renderer.pointer)
                         pressed = local_x | (local_y << 16)
-                        layer = renderer.layer
+                        layer = canvas.raster.layer
                         layer.handle_message(layer.hwnd, WM_LBUTTONDOWN, 1, pressed)
                         layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, pressed)
                         wait_frame()
@@ -462,7 +466,7 @@ class WidgetTests(unittest.TestCase):
                     hint.toggle_hidden()
                     root.update_idletasks()
                     self.assertIsNone(renderer.job)
-                    self.assertFalse(renderer.layer.visible)
+                    self.assertFalse(canvas.raster.layer.visible)
                     hint.show_overlay()
                     assert_animated(hint.content)
 
@@ -471,19 +475,19 @@ class WidgetTests(unittest.TestCase):
                     wait_frame()
                     self.assertEqual(snapshot(hint.content), rest)
                     self.assertIsNone(renderer.job)
-                    self.assertTrue(renderer.layer.visible)
+                    self.assertTrue(canvas.raster.layer.visible)
 
-                    with patch.object(renderer.layer, "paint", return_value=False):
+                    with patch.object(canvas.raster.layer, "paint", return_value=False):
                         renderer.resume()
                         root.update_idletasks()
-                        self.assertFalse(renderer.layer.visible)
-                        self.assertTrue(canvas.find_withtag("ascii_raster_fallback"))
+                        self.assertFalse(canvas.raster.layer.visible)
+                        self.assertTrue(canvas.find_withtag("raster_fallback"))
                     renderer.resume()
                     root.update_idletasks()
-                    self.assertTrue(renderer.layer.visible)
-                    self.assertFalse(canvas.find_withtag("ascii_raster_fallback"))
+                    self.assertTrue(canvas.raster.layer.visible)
+                    self.assertFalse(canvas.find_withtag("raster_fallback"))
 
-                    layer = renderer.layer
+                    layer = canvas.raster.layer
                     layer.handle_message(layer.hwnd, WM_RBUTTONDOWN, 0x02, 8 | (12 << 16))
                     wait_frame()
                     self.assertIsNotNone(hint.menu)
@@ -500,7 +504,74 @@ class WidgetTests(unittest.TestCase):
                     layer.handle_message(layer.hwnd, WM_MOUSEWHEEL, ctrl_wheel_down, screen_point)
                     wait_frame()
                     self.assertEqual(load_config(config_path)["widget_scale"], 1.95)
-                    self.assertTrue(renderer.layer.visible)
+                    root.update_idletasks()
+                    self.assertTrue(canvas.raster.layer.visible)
+                finally:
+                    root.destroy()
+
+    def test_tech_outlines_one_glyph_and_returns_it_after_a_drag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            save_config(config_path, {**initial_config(), "fallback": "React Bits", "theme": "paper",
+                                      "text_effect": "tech", "widget_scale": 2.0, "position": [180, 120]})
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=True)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    canvas = hint.content
+                    renderer = canvas.effect_renderers["tech"]
+                    layer = canvas.raster.layer
+
+                    def settle(milliseconds):
+                        tick = tk.BooleanVar(root)
+                        root.after(milliseconds, tick.set, True)
+                        root.wait_variable(tick)
+
+                    settle(100)
+                    glyph = renderer.glyphs[3]
+                    left, top, right, bottom = glyph.slot
+                    x = round((left + right) / 2 - canvas.canvasx(0))
+                    y = round((top + bottom) / 2 - canvas.canvasy(0))
+                    screen = canvas.winfo_rootx() + x, canvas.winfo_rooty() + y
+                    with patch.object(canvas, "winfo_pointerxy", return_value=screen) as pointer:
+                        settle(400)
+                        geometry = root.geometry()
+                        self.assertTrue(layer.visible)
+                        self.assertEqual(renderer.selection, 3)
+                        self.assertGreater(glyph.reveal, .9)
+                        self.assertTrue(all(other.reveal < .1 for other in renderer.glyphs if other is not glyph))
+                        self.assertLess(glyph.art.outline.getchannel("A").histogram()[255],
+                                        glyph.art.solid.getchannel("A").histogram()[255])
+
+                        layer.handle_message(layer.hwnd, WM_LBUTTONDOWN, 1, x | (y << 16))
+                        settle(60)
+                        pointer.return_value = screen[0] + 6, screen[1] - 5
+                        settle(100)
+                        self.assertEqual((glyph.x, glyph.y), (glyph.home[0] + 6, glyph.home[1] - 5))
+                        layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, (x + 6) | ((y - 5) << 16))
+                        settle(800)
+                        self.assertIsNone(renderer.grab)
+                        self.assertEqual((glyph.x, glyph.y), glyph.home)
+                        self.assertEqual(root.geometry(), geometry)
+
+                        layer.handle_message(layer.hwnd, WM_LBUTTONDOWN, 1, x | (y << 16))
+                        layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, x | (y << 16))
+                        settle(65)
+                        self.assertLess(glyph.y, glyph.home[1])
+
+                    hint.toggle_hidden()
+                    root.update_idletasks()
+                    self.assertFalse(layer.visible)
+                    hint.show_overlay()
+                    canvas.set_text_effect("tech", animate=False)
+                    settle(60)
+                    self.assertTrue(layer.visible)
+                    self.assertIsNone(renderer.job)
+                    self.assertTrue(all(glyph.frame is glyph.art.solid for glyph in renderer.glyphs))
                 finally:
                     root.destroy()
 

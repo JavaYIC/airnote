@@ -6,6 +6,7 @@ import tkinter.font as tkfont
 from ascii_text import AsciiText
 from comic_text import draw_comic_text
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
+from raster_surface import RasterSurface
 from tech_text import TechText
 from text_effects import JellyText, supports_glyph_effect
 from themes import FONT_BODY, FONT_FLOATING, get_theme, normalize_text_effect, resolve_font_family
@@ -71,12 +72,13 @@ class HintList(tk.Canvas):
         self.content_height = 1
         self.text_effect = "plain"
         self.jelly = JellyText(self)
+        self.raster = RasterSurface(self)
         self.effect_renderers = {"jelly": self.jelly, "ascii": AsciiText(self), "tech": TechText(self)}
         self.animate_effect = True
         self.bind("<MouseWheel>", self._scroll)
         self.bind("<Map>", lambda _event: self.resume_effect())
-        self.bind("<Unmap>", self._unmap)
-        self.bind("<Destroy>", lambda _event: self.clear_effects())
+        self.bind("<Unmap>", self._unmap, add="+")
+        self.bind("<Destroy>", lambda _event: self.clear_effects(), add="+")
 
     def _unmap(self, _event):
         for effect in self.effect_renderers.values():
@@ -91,6 +93,7 @@ class HintList(tk.Canvas):
     def clear_effects(self):
         for renderer in self.effect_renderers.values():
             renderer.clear()
+        self.raster.clear()
 
     def _scroll(self, event):
         if event.delta:

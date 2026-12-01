@@ -36,7 +36,7 @@ user32.DrawTextW.restype = ctypes.c_int
 
 
 @lru_cache(maxsize=192)
-def text_mask(text, family, size, *, bold=False):
+def text_mask(text, family, size, *, bold=False, weight=None):
     """Return a padded, antialiased mask for one line in the active font."""
     size = max(1, round(size))
     if not text:
@@ -46,7 +46,8 @@ def text_mask(text, family, size, *, bold=False):
         raise OSError("Could not prepare a glyph drawing surface")
     font = bitmap = previous_font = previous_bitmap = None
     try:
-        weight = 700 if bold else 400
+        if weight is None:
+            weight = 700 if bold else 400
         font = gdi32.CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
                                  0, 0, ANTIALIASED_QUALITY, 0, family)
         if not font:

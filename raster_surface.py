@@ -1,9 +1,12 @@
-"""Present ASCII RGBA frames through a non-activating Windows surface."""
+"""Present raster text through a non-activating Windows surface."""
 
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 from functools import lru_cache
 import tkinter as tk
+
+from PIL import Image, ImageTk
 
 import win_api
 
@@ -14,6 +17,7 @@ WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
 WM_MOUSEWHEEL = 0x020A
+WM_CAPTURECHANGED = 0x0215
 MA_NOACTIVATE = 3
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
@@ -44,19 +48,17 @@ def _opacity_table(opacity):
     return [round(value * opacity) for value in range(256)] * 4
 
 
-class AsciiLayer:
+class RasterLayer:
     """Keep the glyphs and their input above the Tk owner without a color key."""
 
     def __init__(self, canvas):
         self.canvas = canvas
-        self.name = f"AirNote.AsciiLayer.{id(self)}"
+        self.name = f"AirNote.RasterLayer.{id(self)}"
         self.instance = win_api.kernel32.GetModuleHandleW(None)
         self.callback = win_api.WNDPROC(self.handle_message)
         self.registered = False
         self.hwnd = None
         self.visible = False
-        canvas.bind("<Unmap>", lambda _event: self.hide(), add="+")
-        canvas.bind("<Destroy>", lambda _event: self.close(), add="+")
 
     def _open(self):
         window_class = win_api.WindowClass(
@@ -95,6 +97,11 @@ class AsciiLayer:
     def handle_message(self, hwnd, message, wparam, lparam):
         if message == WM_MOUSEACTIVATE:
             return MA_NOACTIVATE
+        if self.visible and message == WM_CAPTURECHANGED:
+            try:
+                self.canvas.event_generate("<<RasterCaptureLost>>", when="tail")
+            except tk.TclError:
+                pass
         if self.visible and message in MOUSE_EVENTS:
             if message == WM_LBUTTONDOWN:
                 user32.SetCapture(hwnd)
@@ -150,3 +157,91 @@ class AsciiLayer:
         if self.registered:
             user32.UnregisterClassW(self.name, self.instance)
             self.registered = False
+
+
+@dataclass
+class RasterFrame:
+    x: int
+    y: int
+    frame: Image.Image
+
+
+class RasterSurface:
+    """Composite an effect inside its scrolling canvas and follow owner geometry."""
+
+    def __init__(self, canvas):
+        self.canvas = canvas
+        self.owner = canvas.winfo_toplevel()
+        self.layer = RasterLayer(canvas)
+        self.frames = ()
+        self.job = None
+        self.fallback_item = self.fallback_photo = None
+        self.owner_binding = self.owner.bind("<Configure>", self._owner_moved, add="+")
+        canvas.bind("<Configure>", self._viewport_changed, add="+")
+        canvas.bind("<Unmap>", lambda _event: self.hide(), add="+")
+        canvas.bind("<Destroy>", self._destroy, add="+")
+        canvas.configure(yscrollcommand=self._viewport_changed)
+
+    def present(self, frames=None):
+        if frames is not None:
+            self.frames = frames
+        if self.job is None and self.frames and self.canvas.winfo_ismapped():
+            self.job = self.canvas.after_idle(self._paint)
+
+    def hide(self):
+        if self.job is not None:
+            self.canvas.after_cancel(self.job)
+            self.job = None
+        self.layer.hide()
+
+    def clear(self):
+        self.hide()
+        self.frames = ()
+        self._delete_fallback()
+
+    def _delete_fallback(self):
+        if self.fallback_item is not None:
+            self.canvas.delete(self.fallback_item)
+        self.fallback_item = self.fallback_photo = None
+
+    def _destroy(self, _event):
+        self.hide()
+        self.frames = ()
+        self.fallback_item = self.fallback_photo = None
+        self.layer.close()
+        self.owner.unbind("<Configure>", self.owner_binding)
+
+    def _owner_moved(self, event):
+        if event.widget is self.owner:
+            self.present()
+
+    def _viewport_changed(self, *_args):
+        self.present()
+
+    def _paint(self):
+        self.job = None
+        if not self.frames or not self.canvas.winfo_ismapped():
+            return
+        left, top = round(self.canvas.canvasx(0)), round(self.canvas.canvasy(0))
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        right, bottom = left + width, top + height
+        image = Image.new("RGBA", (width, height))
+        for tile in self.frames:
+            if (tile.x < right and tile.x + tile.frame.width > left and
+                    tile.y < bottom and tile.y + tile.frame.height > top):
+                image.alpha_composite(tile.frame, (tile.x - left, tile.y - top))
+
+        opacity = float(self.owner.attributes("-alpha"))
+        if self.layer.paint(image, self.canvas.winfo_rootx(), self.canvas.winfo_rooty(), opacity=opacity):
+            self._delete_fallback()
+            return
+
+        self.layer.hide()
+        if self.fallback_photo and (self.fallback_photo.width(), self.fallback_photo.height()) == image.size:
+            self.fallback_photo.paste(image)
+            self.canvas.coords(self.fallback_item, left, top)
+        else:
+            self._delete_fallback()
+            self.fallback_photo = ImageTk.PhotoImage(image, master=self.canvas)
+            self.fallback_item = self.canvas.create_image(left, top, image=self.fallback_photo, anchor="nw",
+                                                          tags=("raster_fallback",))
