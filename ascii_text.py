@@ -1,7 +1,7 @@
 """Render the note itself as a field of tiny typewriter symbols."""
 
 from functools import lru_cache
-from math import ceil
+from math import ceil, cos, sin, tau
 from time import monotonic
 import tkinter.font as tkfont
 
@@ -10,10 +10,13 @@ from text_effects import _wrapped_rows
 from themes import mix_color
 
 
-FRAME_MS = 85
+FRAME_MS = 34
 LIGHT_BANDS = 16
-SWEEP_SECONDS = 4.6
-CELLS_PER_STRIP = 7
+WAVE_SECONDS = 1.65
+WAVE_LIFT = 6
+WAVE_DRIFT = 2
+CELLS_PER_STRIP = 6
+ALTERNATE_SYMBOLS = str.maketrans(".:+x#", ",;=o@")
 MAX_SAMPLE_PIXELS = 1_800_000
 MAX_ANIMATED_STRIPS = 1400
 INK = {
@@ -50,7 +53,7 @@ def _light_level(band, phase):
 
 
 class AsciiText:
-    """Keep layout fixed while a soft highlight travels along the glyphs."""
+    """Send a wave of motion and changing symbols through a fixed layout."""
 
     def __init__(self, canvas):
         self.canvas = canvas
@@ -59,6 +62,8 @@ class AsciiText:
         self.row_pitch = 4
         self.layout_fonts = {}
         self.bands = {}
+        self.strips = {}
+        self.scrambled_band = None
         self.strip_count = 0
         self.sample_budget = MAX_SAMPLE_PIXELS
         self.palette = ()
@@ -69,8 +74,11 @@ class AsciiText:
     def clear(self):
         self.stop()
         self.bands.clear()
+        self.strips.clear()
+        self.scrambled_band = None
         self.sample_budget = MAX_SAMPLE_PIXELS
         self.strip_count = 0
+        self.start = monotonic()
 
     def stop(self):
         if self.job is not None:
@@ -82,28 +90,41 @@ class AsciiText:
                 and self.strip_count <= MAX_ANIMATED_STRIPS and self.canvas.winfo_ismapped()):
             self.job = self.canvas.after(FRAME_MS, self._draw_frame)
 
-    def _phase(self):
-        if not self.animated:
-            return 0
-        return (monotonic() - self.start) % SWEEP_SECONDS * LIGHT_BANDS / SWEEP_SECONDS
+    def _scramble(self, band):
+        if band == self.scrambled_band:
+            return
+        for item, original, _alternate in self.strips.get(self.scrambled_band, ()):
+            self.canvas.itemconfigure(item, text=original)
+        for item, _original, alternate in self.strips.get(band, ()):
+            self.canvas.itemconfigure(item, text=alternate)
+        self.scrambled_band = band
 
     def _draw_frame(self):
         self.job = None
         if not self.canvas.winfo_ismapped() or not self.animated:
             return
-        phase = self._phase()
-        for band, last_level in self.bands.items():
+        elapsed = monotonic() - self.start
+        phase = (elapsed % WAVE_SECONDS) * LIGHT_BANDS / WAVE_SECONDS
+        strength = min(1, elapsed / .18)
+        for band, (last_level, last_x, last_y) in self.bands.items():
+            angle = (phase - band) * tau / LIGHT_BANDS
+            x = round(WAVE_DRIFT * cos(angle) * strength)
+            y = round(-WAVE_LIFT * sin(angle) * strength)
             level = _light_level(band, phase)
+            tag = f"ascii_band_{band}"
+            if (x, y) != (last_x, last_y):
+                self.canvas.move(tag, x - last_x, y - last_y)
             if level != last_level:
-                self.canvas.itemconfigure(f"ascii_band_{band}", fill=self.palette[level])
-                self.bands[band] = level
+                self.canvas.itemconfigure(tag, fill=self.palette[level])
+            self.bands[band] = (level, x, y)
+        self._scramble(int(phase))
         self.resume()
 
     def set_theme(self, theme):
         palette = PALETTES[theme["mode"]]
         if palette != self.palette:
             self.palette = palette
-            for band, level in self.bands.items():
+            for band, (level, _x, _y) in self.bands.items():
                 self.canvas.itemconfigure(f"ascii_band_{band}", fill=palette[level])
         self.canvas.itemconfigure("ascii_fallback", fill=theme["text"])
 
@@ -120,18 +141,23 @@ class AsciiText:
             self.layout_fonts[key] = tkfont.Font(root=self.canvas, family=family, size=-size, weight="bold")
         return family, size, self.layout_fonts[key]
 
-    def _draw_symbols(self, rows, x, y, phase):
+    def _draw_symbols(self, rows, x, y):
+        right = x
         for row_index, row in enumerate(rows):
             top = y + row_index * self.row_pitch
             for start in range(0, len(row), CELLS_PER_STRIP):
                 strip = row[start:start + CELLS_PER_STRIP].rstrip()
                 if strip:
-                    band = (start // CELLS_PER_STRIP + int(top // 18)) % LIGHT_BANDS
-                    level = self.bands.setdefault(band, _light_level(band, phase))
-                    self.canvas.create_text(x + start * self.column_pitch, top, text=strip,
-                                            font=self.symbol_font, fill=self.palette[level], anchor="nw",
-                                            tags=("ascii_text", f"ascii_band_{band}"))
+                    left = x + start * self.column_pitch
+                    band = (left // (self.column_pitch * CELLS_PER_STRIP) + top // 20) % LIGHT_BANDS
+                    level, _dx, _dy = self.bands.setdefault(band, (_light_level(band, 0), 0, 0))
+                    item = self.canvas.create_text(left, top, text=strip, font=self.symbol_font,
+                                                   fill=self.palette[level], anchor="nw",
+                                                   tags=("ascii_text", f"ascii_band_{band}"))
+                    self.strips.setdefault(band, []).append((item, strip, strip.translate(ALTERNATE_SYMBOLS)))
                     self.strip_count += 1
+                    right = max(right, left + len(strip) * self.column_pitch)
+        return right
 
     def _plain(self, text, x, y, width, font, color):
         item = self.canvas.create_text(x, y, text=text, width=width, font=font, fill=color, anchor="nw",
@@ -143,14 +169,16 @@ class AsciiText:
         width = max(1, int(width))
         family, size, layout_font = self._layout_font(font)
         estimate = len(text) * size * size
-        columns = (width - 2) // self.column_pitch
+        available = width - 2 * WAVE_DRIFT - 2
+        columns = available // self.column_pitch
         if estimate > self.sample_budget or columns < 1:
             return self._plain(text, x, y, width, font, theme["text"])
         self.sample_budget -= estimate
         self.set_theme(theme)
-        phase = self._phase()
-        line_height = layout_font.metrics("linespace") + 4
-        for row in _wrapped_rows(text, width - 2, layout_font.measure):
+        top, right = y, x
+        symbol_x = x + WAVE_DRIFT
+        line_height = layout_font.metrics("linespace") + 4 + 2 * WAVE_LIFT
+        for row in _wrapped_rows(text, available, layout_font.measure):
             value = "".join(part for part, _ in row).rstrip()
             next_y = y + line_height
             if value:
@@ -159,7 +187,10 @@ class AsciiText:
                 except OSError:
                     next_y = max(next_y, self._plain(value, x, y, width, layout_font, theme["text"]))
                 else:
-                    self._draw_symbols(symbols, x, y, phase)
-                    next_y = max(next_y, y + len(symbols) * self.row_pitch + 4)
+                    right = max(right, self._draw_symbols(symbols, symbol_x, y + WAVE_LIFT))
+                    next_y = max(next_y, y + len(symbols) * self.row_pitch + 4 + 2 * WAVE_LIFT)
             y = next_y
+        if right > symbol_x:
+            # Leave room for the wave without moving the window or its gear.
+            self.canvas.create_rectangle(x, top, right + WAVE_DRIFT + 1, y, fill="", outline="")
         return y

@@ -369,6 +369,77 @@ class WidgetTests(unittest.TestCase):
                 finally:
                     root.destroy()
 
+    def test_ascii_wave_moves_symbols_without_moving_the_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            original = {**initial_config(), "fallback": "AirNote 浮字", "theme": "paper",
+                        "widget_scale": 2.0, "position": [180, 120]}
+            save_config(config_path, original)
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=True)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+
+                    def wait_frame():
+                        tick = tk.BooleanVar(root)
+                        root.after(80, tick.set, True)
+                        root.wait_variable(tick)
+
+                    def snapshot(canvas):
+                        items = canvas.find_withtag("ascii_text")
+                        self.assertTrue(items)
+                        return (tuple(canvas.coords(item) for item in items),
+                                tuple(canvas.itemcget(item, "text") for item in items))
+
+                    def assert_animated(canvas):
+                        root.update_idletasks()
+                        geometry = root.geometry()
+                        positions, letters = snapshot(canvas)
+                        moved = scrambled = False
+                        for _ in range(8):
+                            wait_frame()
+                            current_positions, current_letters = snapshot(canvas)
+                            moved |= current_positions != positions
+                            scrambled |= current_letters != letters
+                            self.assertEqual(root.geometry(), geometry)
+                            self.assertLessEqual(canvas.bbox("ascii_text")[2], canvas.fitted_width)
+                            if moved and scrambled:
+                                break
+                        self.assertTrue(moved)
+                        self.assertTrue(scrambled)
+
+                    hint.begin_edit()
+                    hint.format_bar.buttons["style"].invoke()
+                    root.update()
+                    row = next(widget for widget in descendants(hint.menu)
+                               if isinstance(widget, tk.Button) and TEXT_EFFECT_NAMES["ascii"] in widget.cget("text"))
+                    row.event_generate("<Enter>")
+                    assert_animated(hint.preview_canvas)
+                    self.assertEqual(load_config(config_path), original)
+                    row.invoke()
+                    hint.save_edit()
+                    assert_animated(hint.content)
+                    self.assertEqual(hint.content.text, original["fallback"])
+
+                    hint.toggle_hidden()
+                    root.update_idletasks()
+                    renderer = hint.content.effect_renderers["ascii"]
+                    self.assertIsNone(renderer.job)
+                    hint.show_overlay()
+                    assert_animated(hint.content)
+
+                    hint.content.set_text_effect("ascii", animate=False)
+                    rest = snapshot(hint.content)
+                    wait_frame()
+                    self.assertEqual(snapshot(hint.content), rest)
+                    self.assertIsNone(renderer.job)
+                finally:
+                    root.destroy()
+
     def test_inline_format_hover_previews_without_committing_or_editing_draft(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"

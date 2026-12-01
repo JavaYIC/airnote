@@ -2,6 +2,10 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.15.0
+
+- 「ASCII 字符文字」增加连续的波浪位移和字符变化。桌面悬浮和样式悬停预览都会播放，关闭 Windows 动画效果后显示静态字形。
+
 ## v0.14.0
 
 - 新增透明底的「ASCII 字符文字」和「科技描边文字」。ASCII 用字符网格呈现便签原文，科技描边用点划轮廓和扫光呈现字形。

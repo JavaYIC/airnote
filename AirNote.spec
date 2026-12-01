@@ -11,7 +11,7 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 icon = 'assets/airnote.ico'
-version = (0, 14, 0, 0)
+version = (0, 15, 0, 0)
 version_label = '.'.join(map(str, version[:3]))
 metadata = VSVersionInfo(
     ffi=FixedFileInfo(
