@@ -1064,7 +1064,7 @@ class DeskHint:
             self.settings.focus_force()
             return
         self.settings = SettingsWindow(self, APP_NAME)
-        win_api.make_overlay(self.settings, activate=True)
+        self.settings.present()
 
     def apply_theme(self):
         target = self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))

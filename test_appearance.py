@@ -12,6 +12,7 @@ from unittest.mock import patch
 import app
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
+from settings_controls import settings_palette
 from themes import DEFAULT_THEME, THEMES, get_theme
 
 
@@ -70,15 +71,18 @@ class AppearanceTests(unittest.TestCase):
                 self.window.choose_theme(theme_id)
                 self.root.update()
                 expected = get_theme(theme_id)
+                workbench = settings_palette(expected)
                 self.assertEqual(load_config(self.path)["theme"], theme_id)
                 self.assertEqual(self.hint.theme, expected)
                 self.assertEqual(self.root.cget("bg"), TEXT_KEY)
                 self.assertEqual(self.hint.header.cget("bg"), expected["toolbar"])
                 self.assertEqual(self.hint.content.cget("bg"), TEXT_KEY)
                 self.assertEqual(self.hint.content.theme, expected)
-                self.assertEqual(self.window.cget("bg"), expected["bg"])
-                self.assertEqual(self.window.editor.cget("bg"), expected["panel"])
-                self.assertEqual(self.window.editor.cget("fg"), expected["text"])
+                self.assertEqual(self.window.cget("bg"), workbench["bg"])
+                self.assertEqual(self.window.editor.cget("bg"), workbench["panel"])
+                self.assertEqual(ttk.Style(self.root).lookup("Workbench.TEntry", "fieldbackground"),
+                                 workbench["input"])
+                self.assertEqual(self.window.editor.cget("fg"), workbench["text"])
                 self.assertEqual(self.window.theme, expected)
                 self.assertEqual(load_config(self.path)["fallback"], original_text)
 
@@ -95,10 +99,12 @@ class AppearanceTests(unittest.TestCase):
         self.window.preview_opacity()
         self.window.commit_opacity()
         self.window.choose_theme("rose")
+        self.window.theme_buttons["paper"].invoke()
         self.root.update()
         saved = load_config(self.path)
         self.assertEqual(saved["fallback"], original_text)
-        self.assertEqual(saved["theme"], "rose")
+        self.assertEqual(saved["theme"], "paper")
+        self.assertEqual(self.window.theme_buttons["paper"].cget("style"), "Selected.Segment.Workbench.TButton")
         self.assertEqual(saved["opacity"], .91)
         self.assertEqual(self.window.editor.get("1.0", "end-1c"), pending)
         self.assertTrue(self.window.dirty)
@@ -106,7 +112,7 @@ class AppearanceTests(unittest.TestCase):
         self.root.update()
         saved = load_config(self.path)
         self.assertEqual(saved["fallback"], pending)
-        self.assertEqual(saved["theme"], "rose")
+        self.assertEqual(saved["theme"], "paper")
         self.assertEqual(saved["opacity"], .91)
         self.assertEqual(get_theme(saved["theme"]), self.hint.theme)
 
@@ -157,7 +163,9 @@ class AppearanceTests(unittest.TestCase):
 
     def test_minimum_settings_size_keeps_actions_visible_and_fonts_readable(self):
         self.start()
-        self.window.geometry("780x580")
+        self.assertFalse(self.window.skin_cards)
+        width, height = self.window.minsize()
+        self.window.geometry(f"{width}x{height}")
         used_sizes = set()
         for page in (self.window.bindings_page, self.window.appearance_page):
             self.window.notebook.select(page)
@@ -189,6 +197,7 @@ class AppearanceTests(unittest.TestCase):
                     self.assertGreaterEqual(pixels, 12)
                     used_sizes.add(round(pixels))
         self.assertLessEqual(len(used_sizes), 3)
+        self.assertEqual(set(self.window.skin_cards), set(THEMES))
 
 
 if __name__ == "__main__":

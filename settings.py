@@ -10,7 +10,11 @@ import tkinter.font as tkfont
 from tkinter import filedialog, ttk
 import zlib
 
+from PIL import Image, ImageDraw, ImageTk
+
+from glyph_bitmap import text_mask
 import win_api
+from settings_controls import configure_settings_styles, settings_palette
 from themes import DEFAULT_THEME, FONT_BODY, FONT_SMALL, FONT_TITLE, RADIUS_SMALL, SPACE, THEME_NAMES, get_theme
 
 
@@ -19,8 +23,8 @@ OPACITY_DEFAULT = 1.0
 
 
 @lru_cache(maxsize=128)
-def _png(fill, edge, radius):
-    """Small alpha-aware image stretched by ttk without scaling the corners."""
+def _png(fill, edge, radius, *, tile=(24, 6)):
+    """Make a nine-slice plate with a center large enough for fast ttk tiling."""
     def rgb(color):
         return tuple(bytes.fromhex(color.lstrip("#")))
 
@@ -29,22 +33,27 @@ def _png(fill, edge, radius):
         return struct.pack(">I", len(payload)) + content + struct.pack(">I", zlib.crc32(content))
 
     solid, border = rgb(fill), rgb(edge)
-    size = 2 * radius + 3
-    mid = size / 2
-    center = mid - radius
-    rows = bytearray()
-    for y in range(size):
-        rows.append(0)
-        dy = max(0, abs(y + .5 - mid) - center)
-        for x in range(size):
-            dx = max(0, abs(x + .5 - mid) - center)
-            distance = math.hypot(dx, dy) - radius
-            alpha = max(0, min(1, .5 - distance))
-            inside = max(0, min(1, -.5 - distance))
-            weight = inside / alpha if alpha else 0
-            rows.extend(round(a * weight + b * (1 - weight)) for a, b in zip(solid, border))
-            rows.append(round(255 * alpha))
-    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+    tile_width, tile_height = tile
+    margin = radius + 1
+    width, height = 2 * margin + tile_width, 2 * margin + tile_height
+
+    def pixel(dx, dy):
+        distance = math.hypot(dx, dy) - radius
+        alpha = max(0, min(1, .5 - distance))
+        inside = max(0, min(1, -.5 - distance))
+        weight = inside / alpha if alpha else 0
+        return bytes([round(a * weight + b * (1 - weight)) for a, b in zip(solid, border)]
+                     + [round(255 * alpha)])
+
+    # Only the corners need per-pixel calculations. The center and straight
+    # edges repeat, both in this source image and when ttk paints a widget.
+    border_rows = []
+    for y in range(margin):
+        dy = max(0, radius - .5 - y)
+        side = [pixel(max(0, radius - .5 - x), dy) for x in range(margin)]
+        border_rows.append(b"\0" + b"".join(side) + side[-1] * tile_width + b"".join(reversed(side)))
+    rows = b"".join(border_rows) + border_rows[-1] * tile_height + b"".join(reversed(border_rows))
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
     return base64.b64encode(data + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
@@ -58,7 +67,6 @@ def configure_styles(root, theme):
     root._deskhint_style_palette = theme.copy()
     root.option_add("*Font", FONT_BODY)
     t = theme
-    surface = t.get("input", t["panel"])
     pressed = t.get("pressed", t["selected"])
     skins = {
         "DeskButton": {
@@ -79,18 +87,6 @@ def configure_styles(root, theme):
             "focus pressed": (pressed, t["focus"]),
             "disabled": (t["panel"], t["border"]),
         },
-        "DeskEntry": {
-            "normal": (surface, t["input_border"]),
-            "focus": (surface, t["focus"]),
-            "disabled": (t["panel"], t["border"]),
-        },
-        "DeskTab": {
-            "normal": (t["bg"], t["bg"]),
-            "active": (t["hover"], t["hover"]),
-            "selected": (t["selected"], t["selected"]),
-            "focus": (t["bg"], t["focus"]),
-            "focus selected": (t["selected"], t["focus"]),
-        },
         "DeskScaleTrough": {
             "normal": (t["control"], t["control"]),
         },
@@ -106,17 +102,17 @@ def configure_styles(root, theme):
         images = root._deskhint_settings_images = {}
     for name, states in skins.items():
         radius = {"DeskScaleTrough": 2, "DeskScaleThumb": 6}.get(name, RADIUS_SMALL)
+        tile = {"DeskScaleTrough": (32, 1), "DeskScaleThumb": (1, 1)}.get(name, (24, 6))
         for state, colors in states.items():
             key = (name, state)
-            data = _png(*colors, radius)
+            data = _png(*colors, radius, tile=tile)
             if key not in images:
                 images[key] = tk.PhotoImage(master=root, data=data)
             else:
                 images[key].configure(data=data)
         element = {"DeskScaleTrough": "DeskScale.trough", "DeskScaleThumb": "DeskScale.slider"}.get(name, f"{name}.plate")
         if element not in style.element_names():
-            priority = ("disabled", "focus pressed", "focus active", "focus selected",
-                        "pressed", "focus", "selected", "active")
+            priority = ("disabled", "focus pressed", "focus active", "pressed", "focus", "active")
             state_images = [(state, images[name, state]) for state in priority if state in states]
             style.element_create(element, "image", images[name, "normal"], *state_images,
                                  border=(radius + 1,) * 4, padding=0, sticky="ew" if name == "DeskScaleTrough" else "nsew")
@@ -130,40 +126,10 @@ def configure_styles(root, theme):
         style.map(name, foreground=[("disabled", t["muted"])],
                   background=[("!disabled", t["bg"]), ("disabled", t["bg"])])
     style.configure("Primary.Desk.TButton", foreground=t["selection_text"])
-    style.layout("Desk.TEntry", [("DeskEntry.plate", {"sticky": "nsew", "children": [
-        ("Entry.padding", {"sticky": "nsew", "children": [("Entry.textarea", {"sticky": "nsew"})]})
-    ]})])
-    style.configure("Desk.TEntry", padding=(MD, SM), font=FONT_BODY,
-                    fieldbackground=surface, foreground=t["text"], insertcolor=t["text"],
-                    selectbackground=t["selected"], selectforeground=t["selection_text"])
-    style.map("Desk.TEntry", foreground=[("disabled", t["muted"])])
-    style.layout("Desk.TNotebook", [("Notebook.padding", {"sticky": "nsew"})])
-    style.configure("Desk.TNotebook", background=t["bg"], borderwidth=0, tabmargins=0)
-    style.layout("Desk.TNotebook.Tab", [("DeskTab.plate", {"sticky": "nsew", "children": [
-        ("Notebook.padding", {"sticky": "nsew", "children": [("Notebook.label", {"sticky": "nsew"})]})
-    ]})])
-    style.configure("Desk.TNotebook.Tab", font=FONT_BODY, background=t["bg"], foreground=t["muted"],
-                    padding=(LG, SM), borderwidth=0)
-    style.map("Desk.TNotebook.Tab", background=[("selected", t["selected"]), ("active", t["hover"])],
-              foreground=[("selected", t["selection_text"]), ("active", t["text"])],
-              padding=[("selected", (LG, SM)), ("!selected", (LG, SM))],
-              expand=[("selected", (0, 0, 0, 0))])
     style.layout("Desk.Horizontal.TScale", [("DeskScale.trough", {"sticky": "we", "children": [
         ("DeskScale.slider", {"side": "left"})
     ]})])
     style.configure("Desk.Horizontal.TScale", background=t["bg"])
-    style.layout("Desk.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {
-        "sticky": "ns", "children": [("Vertical.Scrollbar.thumb", {"expand": 1, "sticky": "nsew"})]
-    })])
-    style.configure("Desk.Vertical.TScrollbar", background=t["input_border"], troughcolor=t["panel"],
-                    bordercolor=t["input_border"], borderwidth=0, arrowsize=8,
-                    lightcolor=t["input_border"], darkcolor=t["input_border"])
-    style.map("Desk.Vertical.TScrollbar", background=[("active", t["muted"])])
-    style.configure("Desk.Treeview", rowheight=30, font=FONT_BODY, borderwidth=0, relief="flat",
-                    background=t["panel"], fieldbackground=t["panel"], foreground=t["text"],
-                    bordercolor=t["panel"], lightcolor=t["panel"], darkcolor=t["panel"])
-    style.map("Desk.Treeview", background=[("selected", t["selected"])],
-              foreground=[("selected", t["selection_text"])], bordercolor=[("focus", t["focus"])])
 
 
 def _center(widget, parent, width, height):
@@ -190,7 +156,7 @@ def _round(canvas, bounds, radius, fill, outline=""):
     x0, y0, x1, y1 = bounds
     points = (x0, y0 + radius, x0, y0, x0 + radius, y0, x1 - radius, y0, x1, y0, x1, y0 + radius,
               x1, y1 - radius, x1, y1, x1 - radius, y1, x0 + radius, y1, x0, y1, x0, y1 - radius)
-    canvas.create_polygon(points, smooth=True, splinesteps=12, fill=fill, outline=outline)
+    return canvas.create_polygon(points, smooth=True, splinesteps=12, fill=fill, outline=outline)
 
 
 def _ellipsize(text, width, font, *, middle=False):
@@ -219,9 +185,9 @@ class ApplicationPicker(tk.Frame):
         super().__init__(dialog, bg=theme["bg"], borderwidth=0)
         self.dialog, self.variable, self.choices, self.theme = dialog, variable, choices, theme
         self.popup = None
-        self.entry = ttk.Entry(self, textvariable=variable, style="Desk.TEntry", font=FONT_BODY)
+        self.entry = ttk.Entry(self, textvariable=variable, style="Workbench.TEntry", font=FONT_BODY)
         self.entry.pack(side="left", fill="x", expand=True)
-        self.trigger = ttk.Button(self, text="⌄", width=2, style="Desk.TButton", command=self.toggle)
+        self.trigger = ttk.Button(self, text="⌄", width=2, style="Workbench.TButton", command=self.toggle)
         self.trigger.pack(side="right", padx=(XS, 0))
         self.trigger.state(["!disabled"] if choices else ["disabled"])
         self.entry.bind("<Down>", self.open)
@@ -253,7 +219,7 @@ class ApplicationPicker(tk.Frame):
                                             height=min(len(self.choices), 7), font=FONT_BODY,
                                             exportselection=False, activestyle="none")
         if len(self.choices) > 7:
-            scrollbar = ttk.Scrollbar(shell, command=listing.yview, style="Desk.Vertical.TScrollbar")
+            scrollbar = ttk.Scrollbar(shell, command=listing.yview, style="Workbench.Vertical.TScrollbar")
             scrollbar.pack(side="right", fill="y")
             listing.configure(yscrollcommand=scrollbar.set)
         listing.pack(fill="both", expand=True)
@@ -333,42 +299,105 @@ class SettingsWindow(tk.Toplevel):
         self.notice_timer = None
         self.notice_role = "muted"
         self.theme = owner.theme
+        self.colors = settings_palette(self.theme)
+        configure_settings_styles(owner.root, self.colors, _png)
+        self.caption_drag = None
+        self.theme_buttons = {}
+        self.theme_swatches = []
+        self.opacity_var = tk.DoubleVar(self, value=owner.config.get("opacity", OPACITY_DEFAULT))
+        self.opacity_label = None
         self.register(self, bg="bg")
         self.bind("<Escape>", lambda _: self.close())
         self.bind("<Control-Return>", lambda _: self.save())
         self.protocol("WM_DELETE_WINDOW", self.close)
 
-        header = self.frame(self)
-        header.pack(fill="x", padx=EDGE, pady=(LG, MD))
-        self.label(header, "设置", font=(*FONT_TITLE, "bold"), role="text").pack(side="left")
-        ttk.Button(header, text="使用帮助", style="Desk.TButton", command=self.help).pack(side="right")
-        self.notebook = ttk.Notebook(self, style="Desk.TNotebook")
+        self.build_header(app_name)
+        self.frame(self, "border", height=1).pack(fill="x")
+        self.notebook = ttk.Notebook(self, style="Workbench.TNotebook")
         self.notebook.enable_traversal()
         self.bindings_page = self.frame(self.notebook)
         self.appearance_page = self.frame(self.notebook)
         self.notebook.add(self.bindings_page, text="提示内容")
         self.notebook.add(self.appearance_page, text="外观")
         self.build_bindings()
-        self.build_appearance()
 
-        footer = self.frame(self)
-        footer.pack(side="bottom", fill="x", padx=EDGE, pady=(MD, LG))
-        ttk.Button(footer, text="保存", style="Primary.Desk.TButton", command=self.save).pack(side="right")
-        ttk.Button(footer, text="关闭", style="Desk.TButton", command=self.close).pack(side="right", padx=(0, SM))
+        footer_area = self.frame(self)
+        footer_area.pack(side="bottom", fill="x")
+        self.frame(footer_area, "border", height=1).pack(fill="x")
+        footer = self.frame(footer_area)
+        footer.pack(fill="x", padx=EDGE, pady=MD)
+        ttk.Button(footer, text="保存", style="Primary.Workbench.TButton", command=self.save).pack(side="right")
+        ttk.Button(footer, text="关闭", style="Ghost.Workbench.TButton", command=self.close).pack(side="right", padx=(0, SM))
         self.notice = self.label(footer, "", role="muted", font=FONT_SMALL)
         self.notice.pack(side="left", fill="x", expand=True, padx=(0, SM))
+        grip = ttk.Sizegrip(footer_area, style="Workbench.TSizegrip")
+        grip.place(relx=1, rely=1, x=-XS, y=-XS, anchor="se")
         self.notebook.pack(fill="both", expand=True, padx=EDGE)
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed, add="+")
         self.refresh("")
-        self.name_var.trace_add("write", self.mark_dirty)
-        self.apply_theme(owner.theme)
-        left, top, right, bottom = win_api.work_area(owner.root)
-        _center(self, owner.root, min(724, max(548, right - left - 2 * EDGE)),
-                min(504, max(430, bottom - top - 2 * EDGE)))
-        self._title_theme(self)
-        self.lift(owner.root)
-        self.focus_force()
+        self.name_var.trace_add("write", self._name_changed)
         self.update_notice()
+
+    def present(self):
+        anchor = self.owner.root
+        left, top, right, bottom = win_api.work_area(anchor)
+        width = min(816, max(548, right - left - 2 * EDGE))
+        height = min(494, max(430, bottom - top - 2 * EDGE))
+        self.geometry(f"{width}x{height}")
+        self.update_idletasks()
+        width, height = win_api.prepare_settings_frame(self)
+        self._title_theme(self)
+        x = anchor.winfo_rootx() + (anchor.winfo_width() - width) // 2
+        y = anchor.winfo_rooty() + (anchor.winfo_height() - height) // 2
+        x = max(left + SM, min(x, right - width - SM))
+        y = max(top + SM, min(y, bottom - height - SM))
+        win_api.place_window(self, x, y)
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def build_header(self, app_name):
+        header = self.frame(self)
+        header.pack(fill="x", padx=EDGE, pady=(SM, SM))
+        brand = self.label(header, app_name, role="text", font=(*FONT_TITLE, "bold"))
+        brand.pack(side="left")
+        self.frame(header, "border", width=1, height=16).pack(side="left", padx=MD)
+        title = self.label(header, "设置", font=FONT_SMALL)
+        title.pack(side="left")
+        for widget in (header, brand, title):
+            widget.bind("<ButtonPress-1>", self._start_caption_drag)
+            widget.bind("<B1-Motion>", self._move_caption)
+
+        ttk.Button(header, text="×", style="Ghost.Workbench.TButton", command=self.close).pack(side="right")
+        ttk.Button(header, text="使用帮助", style="Ghost.Workbench.TButton", command=self.help).pack(side="right", padx=(XS, SM))
+        segment = ttk.Frame(header, style="SegmentGroup.Workbench.TFrame", padding=3)
+        segment.pack(side="right")
+        for key, label, fill, edge in (("paper", "白", "#ffffff", "#ababab"),
+                                       ("slate", "黑", "#181818", "#777777")):
+            swatch = tk.PhotoImage(master=self, width=10, height=10)
+            swatch.put(edge, to=(1, 1, 9, 9))
+            swatch.put(fill, to=(2, 2, 8, 8))
+            self.theme_swatches.append(swatch)
+            button = ttk.Button(segment, text=label, image=swatch, compound="left",
+                                command=lambda theme_id=key: self.choose_theme(theme_id))
+            button.pack(side="left", padx=(0, 1 if key == "paper" else 0))
+            self.theme_buttons[key] = button
+        self._update_theme_buttons()
+
+    def _update_theme_buttons(self):
+        selected = self.owner.config.get("theme", DEFAULT_THEME)
+        for key, button in self.theme_buttons.items():
+            style = "Selected.Segment.Workbench.TButton" if key == selected else "Segment.Workbench.TButton"
+            button.configure(style=style)
+
+    def _start_caption_drag(self, event):
+        x, y = win_api.window_position(self)
+        self.caption_drag = event.x_root - x, event.y_root - y
+
+    def _move_caption(self, event):
+        if self.caption_drag is not None:
+            dx, dy = self.caption_drag
+            win_api.place_window(self, event.x_root - dx, event.y_root - dy)
 
     def register(self, widget, **roles):
         self.palette_widgets.append((widget, roles))
@@ -377,7 +406,7 @@ class SettingsWindow(tk.Toplevel):
 
     def color(self, role):
         fallbacks = {"input": "panel", "success": "accent_ink", "danger": "accent_ink", "surface": "panel"}
-        return self.theme.get(role, self.theme.get(fallbacks.get(role, "text")))
+        return self.colors.get(role, self.colors.get(fallbacks.get(role, "text")))
 
     def frame(self, parent, role="bg", **kwargs):
         return self.register(tk.Frame(parent, borderwidth=0, **kwargs), bg=role)
@@ -387,25 +416,32 @@ class SettingsWindow(tk.Toplevel):
                                       anchor="w", **kwargs), bg=surface, fg=role)
 
     def build_bindings(self):
+        self.frame(self.bindings_page, "border", height=1).pack(fill="x")
         main = self.frame(self.bindings_page)
-        main.pack(fill="both", expand=True, pady=(MD, 0))
-        left = self.frame(main, width=172)
-        left.pack(side="left", fill="y", padx=(0, LG))
+        main.pack(fill="both", expand=True, pady=(22, 22))
+        left = ttk.Frame(main, width=196, padding=(13, 14), style="Sidebar.Workbench.TFrame")
+        left.pack(side="left", fill="y", padx=(0, EDGE))
         left.pack_propagate(False)
-        self.label(left, "应用", role="text", font=(*FONT_BODY, "bold")).pack(anchor="w", pady=(0, SM))
-        actions = self.frame(left)
+        self.label(left, "应用", surface="sidebar", font=(*FONT_SMALL, "bold")).pack(anchor="w", padx=XS, pady=(0, SM))
+        actions = self.frame(left, "sidebar")
         actions.pack(side="bottom", fill="x", pady=(SM, 0))
-        ttk.Button(actions, text="绑定应用", style="Desk.TButton", command=self.add_binding).pack(side="left")
-        self.remove_button = ttk.Button(actions, text="移除", style="Desk.TButton", command=self.remove)
-        self.remove_button.pack(side="right")
-        list_frame = self.register(tk.Frame(left, padx=1, pady=1, borderwidth=0), bg="border")
+        self.frame(actions, "sidebar_border", height=1).pack(fill="x", pady=(0, SM))
+        ttk.Button(actions, text="＋ 绑定应用", style="Sidebar.Workbench.TButton", command=self.add_binding).pack(side="left")
+        self.remove_button = ttk.Button(actions, text="移除", style="Sidebar.Ghost.Workbench.TButton", command=self.remove)
+        self.remove_button.pack(side="left", padx=(XS, 0))
+        list_frame = self.frame(left, "sidebar")
         list_frame.pack(fill="both", expand=True)
-        self.listing = ttk.Treeview(list_frame, show="tree", selectmode="browse", height=4, style="Desk.Treeview")
-        self.listing.column("#0", width=120, minwidth=0, stretch=True)
-        list_scroll = ttk.Scrollbar(list_frame, command=self.listing.yview, style="Desk.Vertical.TScrollbar")
-        list_scroll.pack(side="right", fill="y")
-        self.listing.configure(yscrollcommand=list_scroll.set)
-        self.listing.pack(fill="both", expand=True)
+        self.binding_icons = {}
+        self.listing = ttk.Treeview(list_frame, columns=("selected",), show="tree", selectmode="browse",
+                                    height=4, style="Workbench.Treeview")
+        self.listing.column("#0", width=130, minwidth=0, stretch=True)
+        self.listing.column("selected", width=23, minwidth=23, stretch=False, anchor="center")
+        list_scroll = ttk.Scrollbar(list_frame, command=self.listing.yview, style="Workbench.Vertical.TScrollbar")
+        list_scroll.grid(row=0, column=1, sticky="ns")
+        self.listing.configure(yscrollcommand=lambda a, b: self._sync_scrollbar(list_scroll, a, b))
+        self.listing.grid(row=0, column=0, sticky="nsew")
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
         self.listing.bind("<<TreeviewSelect>>", self.select)
         self.listing.bind("<Configure>", self._fit_binding_names)
 
@@ -415,32 +451,66 @@ class SettingsWindow(tk.Toplevel):
         self.process_var = tk.StringVar(self)
         self._small_font = tkfont.Font(root=self, font=FONT_SMALL)
         self._body_font = tkfont.Font(root=self, font=FONT_BODY)
+        self._title_font = tkfont.Font(root=self, font=(*FONT_TITLE, "bold"))
+        self._heading = self.label(right, "", role="text", font=(*FONT_TITLE, "bold"), width=1)
+        self._heading.pack(fill="x", pady=(0, LG))
+        self._heading.bind("<Configure>", self._fit_title)
         self.label(right, "显示名称", role="text", font=(*FONT_BODY, "bold")).pack(anchor="w", pady=(0, SM))
-        self.name_entry = ttk.Entry(right, textvariable=self.name_var, font=FONT_BODY, style="Desk.TEntry", width=1)
+        self.name_entry = ttk.Entry(right, textvariable=self.name_var, font=FONT_BODY, style="Workbench.TEntry", width=1)
         self.name_entry.pack(fill="x")
         self._source = self.label(right, "", font=FONT_SMALL, width=1)
-        self._source.pack(fill="x", pady=(XS, MD))
+        self._source.pack(fill="x", pady=(XS, LG))
         self._source.bind("<Configure>", self._fit_source)
         self._source.bind("<Button-3>", self._copy_source)
         heading = self.frame(right)
         heading.pack(fill="x", pady=(0, SM))
         self.label(heading, "提示内容", role="text", font=(*FONT_BODY, "bold")).pack(side="left")
-        self.label(heading, "快捷键 | 说明", font=FONT_SMALL).pack(side="right")
-        content = self.frame(right, "panel")
-        content.pack(fill="both", expand=True)
-        self.editor = self.register(tk.Text(content, relief="flat", borderwidth=0, highlightthickness=1,
-                          wrap="word", font=FONT_BODY, padx=MD, pady=SM, width=1, height=3, undo=True),
+        self.label(heading, "说明", font=FONT_SMALL).pack(side="right")
+        self.frame(heading, "border", width=1, height=12).pack(side="right", padx=SM)
+        self.label(heading, "快捷键", font=FONT_SMALL).pack(side="right")
+        self.editor_shell = self.register(tk.Canvas(right, borderwidth=0, highlightthickness=0, height=1, width=1), bg="bg")
+        self.editor_shell.pack(fill="both", expand=True)
+        content = self.frame(self.editor_shell, "panel")
+        content.place(x=6, y=6, relwidth=1, relheight=1, width=-12, height=-12)
+        self.editor = self.register(tk.Text(content, relief="flat", borderwidth=0, highlightthickness=0,
+                          wrap="word", font=FONT_BODY, padx=6, pady=5, width=1, height=3, undo=True),
                           bg="panel", fg="text", insertbackground="text", selectbackground="selected",
-                          selectforeground="selection_text", highlightbackground="border", highlightcolor="focus")
-        scrollbar = ttk.Scrollbar(content, command=self.editor.yview, style="Desk.Vertical.TScrollbar")
-        scrollbar.pack(side="right", fill="y")
-        self.editor.pack(side="left", fill="both", expand=True)
-        self.editor.configure(yscrollcommand=scrollbar.set)
+                          selectforeground="selection_text")
+        scrollbar = ttk.Scrollbar(content, command=self.editor.yview, style="Workbench.Vertical.TScrollbar")
+        scrollbar.grid(row=0, column=1, sticky="ns", padx=(XS, 2))
+        self.editor.grid(row=0, column=0, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(0, weight=1)
+        self.editor.configure(yscrollcommand=lambda a, b: self._sync_scrollbar(scrollbar, a, b))
         self.editor.bind("<<Modified>>", self.editor_changed)
         self.editor.bind("<Control-Return>", self._save_key)
+        self.editor.bind("<FocusIn>", self._draw_editor_shell)
+        self.editor.bind("<FocusOut>", self._draw_editor_shell)
+        self.editor_shell.bind("<Configure>", self._draw_editor_shell)
+
+    @staticmethod
+    def _sync_scrollbar(bar, first, last):
+        bar.set(first, last)
+        needed = float(first) > 0 or float(last) < 1
+        if needed and not bar.winfo_manager():
+            bar.grid()
+        elif not needed and bar.winfo_manager():
+            bar.grid_remove()
+
+    def _draw_editor_shell(self, _event=None):
+        canvas = self.editor_shell
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if min(width, height) < 2 * RADIUS_SMALL:
+            return
+        edge = "focus" if self.focus_get() == self.editor else "input_border"
+        canvas.delete("border")
+        shape = _round(canvas, (1, 1, width - 1, height - 1), RADIUS_SMALL,
+                       self.color("panel"), self.color(edge))
+        canvas.addtag_withtag("border", shape)
 
     def build_appearance(self):
         page = self.appearance_page
+        self.frame(page, "border", height=1).pack(fill="x")
         self.label(page, "悬浮窗主题", role="text", font=(*FONT_BODY, "bold")).pack(anchor="w", pady=(MD, SM))
         cards = self.frame(page)
         cards.pack(fill="x")
@@ -466,7 +536,6 @@ class SettingsWindow(tk.Toplevel):
         controls = self.frame(page)
         controls.pack(fill="x")
         self.label(controls, "悬浮窗不透明度", role="text", font=(*FONT_BODY, "bold")).pack(side="left")
-        self.opacity_var = tk.DoubleVar(self, value=self.owner.config.get("opacity", OPACITY_DEFAULT))
         self.opacity_label = self.label(controls, f"{self.opacity_var.get():.0%}", role="text")
         self.opacity_label.pack(side="right")
         self.scale = ttk.Scale(page, from_=.55, to=1, variable=self.opacity_var,
@@ -485,38 +554,45 @@ class SettingsWindow(tk.Toplevel):
     def paint_card(self, theme_id):
         card = self.skin_cards[theme_id]
         t = get_theme(theme_id)
+        colors = self.colors
         selected = theme_id == self.owner.config.get("theme", DEFAULT_THEME)
-        card.configure(bg=self.theme["bg"])
+        card.configure(bg=colors["bg"])
         card.delete("all")
         width = max(card.winfo_width(), 104)
-        face = self.theme["selected"] if selected else self.theme["hover"] if self.hover_card == theme_id else self.theme["panel"]
+        face = colors["selected"] if selected else colors["hover"] if self.hover_card == theme_id else colors["panel"]
         focused = self.focus_get() == card
-        edge = self.theme["focus"] if focused or selected else self.theme["border"]
+        edge = colors["focus"] if focused or selected else colors["border"]
         _round(card, (1, 1, width - 1, 72), RADIUS_SMALL, face, edge)
         _round(card, (8, 8, width - 8, 45), 5, t["panel"], t["border"])
         card.create_rectangle(15, 15, 25, 25, fill=t["accent"], outline="")
         card.create_line(32, 19, min(width - 18, 73), 19, fill=t["accent_ink"], width=2)
         card.create_line(15, 34, min(width - 18, 87), 34, fill=t["input_border"], width=2)
         card.create_text(MD, 59, text=THEME_NAMES[theme_id], anchor="w",
-                         fill=self.theme["text"], font=FONT_BODY)
+                         fill=colors["text"], font=FONT_BODY)
         if selected:
             card.create_line(width - 25, 59, width - 22, 62, width - 16, 55,
-                             fill=self.theme["accent_ink"], width=1.5, capstyle="round", joinstyle="round")
+                             fill=colors["accent_ink"], width=1.5, capstyle="round", joinstyle="round")
 
     def apply_theme(self, theme):
         self.theme = theme
-        configure_styles(self.owner.root, theme)
+        self.colors = settings_palette(theme)
+        configure_settings_styles(self.owner.root, self.colors, _png)
         for widget, roles in self.palette_widgets:
             if widget.winfo_exists():
                 widget.configure(**{option: self.color(role) for option, role in roles.items()})
         self.notice.configure(fg=self.color(self.notice_role))
+        self._update_theme_buttons()
+        self.binding_icons.clear()
+        self._fit_binding_names()
+        self._draw_editor_shell()
         for key in self.skin_cards:
             self.paint_card(key)
         self._title_theme(self)
 
     def _title_theme(self, widget):
         win_api.set_title_theme(widget, self.theme["mode"] == "dark",
-                                background=self.theme["bg"], foreground=self.theme["text"])
+                                background=self.color("bg"), foreground=self.color("text"),
+                                border=self.color("border") if widget is self else None)
 
     def show_notice(self, text, role="success"):
         self.notice_role = role
@@ -542,6 +618,8 @@ class SettingsWindow(tk.Toplevel):
         self.notice.configure(text=text, fg=self.color("muted"))
 
     def _tab_changed(self, _event):
+        if not self.skin_cards and self.notebook.select() == str(self.appearance_page):
+            self.build_appearance()
         if not self.notice_timer:
             self.update_notice()
 
@@ -551,7 +629,8 @@ class SettingsWindow(tk.Toplevel):
 
     def preview_opacity(self, _=None):
         value = self.opacity_var.get()
-        self.opacity_label.configure(text=f"{value:.0%}")
+        if self.opacity_label is not None:
+            self.opacity_label.configure(text=f"{value:.0%}")
         self.owner.preview_opacity(round(value, 2))
 
     def commit_opacity(self):
@@ -569,6 +648,10 @@ class SettingsWindow(tk.Toplevel):
             self.dirty = True
             self.update_notice()
 
+    def _name_changed(self, *_):
+        self.mark_dirty()
+        self._fit_title()
+
     def editor_changed(self, _):
         if self.editor.edit_modified():
             self.mark_dirty()
@@ -584,6 +667,12 @@ class SettingsWindow(tk.Toplevel):
             self.draft["profiles"][self.selected] = {
                 "name": self.name_var.get().strip() or self.selected, "text": text
             }
+            self._fit_binding_names()
+
+    def _fit_title(self, _event=None):
+        name = " ".join(self.name_var.get().split()) or self.selected or "通用提示"
+        width = self._heading.winfo_width()
+        self._heading.configure(text=_ellipsize(name, max(32, width - XS), self._title_font))
 
     def _fit_source(self, _event=None):
         text = self.process_var.get()
@@ -592,11 +681,32 @@ class SettingsWindow(tk.Toplevel):
             self._source.configure(text=_ellipsize(text, width, self._small_font, middle=True))
 
     def _fit_binding_names(self, _event=None):
-        width = max(SM, self.listing.winfo_width() - 2 * SM)
+        width = max(SM, self.listing.column("#0", "width") - 42)
         for index, key in enumerate(self.keys):
             name = self.draft["profiles"][key]["name"] if key else "通用提示"
             text = _ellipsize(" ".join(name.split()), width, self._body_font)
-            self.listing.item(str(index), text="  " + text)
+            initial = (name.strip() or key)[:1].upper() if key else ""
+            self.listing.item(str(index), text="  " + text, image=self._binding_icon(initial))
+
+    def _binding_icon(self, initial):
+        if initial in self.binding_icons:
+            return self.binding_icons[initial]
+        image = Image.new("RGBA", (27, 24))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((3, 0, 26, 23), radius=6, fill=self.color("input"),
+                               outline=self.color("input_border"))
+        ink = self.color("text")
+        if initial:
+            glyph = text_mask(initial, FONT_BODY[0], 12, bold=True)
+            mask = Image.frombytes("L", (glyph.width, glyph.height), glyph.pixels)
+            if mask.getbbox():
+                mask = mask.crop(mask.getbbox())
+                image.paste(ink, (3 + (24 - mask.width) // 2, (24 - mask.height) // 2), mask)
+        else:
+            for y in (8, 15):
+                draw.line((10, y, 19, y), fill=ink)
+        icon = self.binding_icons[initial] = ImageTk.PhotoImage(image, master=self)
+        return icon
 
     def _copy_source(self, _event):
         if self.selected:
@@ -612,10 +722,14 @@ class SettingsWindow(tk.Toplevel):
         if key == self.selected:
             return
         self.stash()
+        if self.selected in self.keys:
+            self.listing.set(str(self.keys.index(self.selected)), "selected", "")
+        self.listing.set(selected[0], "selected", "✓")
         self.selected = key
         self.loading = True
         self.name_entry.configure(state="normal")
         self.name_var.set(self.draft["profiles"][key]["name"] if key else "通用提示")
+        self._fit_title()
         self.name_entry.configure(state="normal" if key else "readonly")
         self.remove_button.state(["!disabled"] if key else ["disabled"])
         self.process_var.set(key or "未指定专属提示时显示")
@@ -664,7 +778,7 @@ class SettingsWindow(tk.Toplevel):
         dialog = tk.Toplevel(self)
         dialog.withdraw()
         dialog.title(title)
-        dialog.configure(bg=self.theme["bg"])
+        dialog.configure(bg=self.color("bg"))
         dialog.resizable(False, False)
         dialog.transient(self)
         return dialog
@@ -677,7 +791,7 @@ class SettingsWindow(tk.Toplevel):
 
     def add_binding(self):
         dialog = self._dialog("绑定应用")
-        t = self.theme
+        t = self.colors
         heading = tk.Label(dialog, text="绑定应用", bg=t["bg"], fg=t["text"], font=(*FONT_TITLE, "bold"))
         heading.pack(anchor="w", padx=LG, pady=(LG, SM))
         tk.Label(dialog, text="选择运行中的应用，或输入程序名、完整路径。",
@@ -731,9 +845,9 @@ class SettingsWindow(tk.Toplevel):
         process.trace_add("write", lambda *_: helper.configure(text=hint, fg=t["muted"]))
         actions = tk.Frame(dialog, bg=t["bg"])
         actions.pack(side="bottom", fill="x", padx=LG, pady=(SM, LG))
-        ttk.Button(actions, text="选择文件", style="Desk.TButton", command=browse).pack(side="left")
-        ttk.Button(actions, text="绑定", style="Primary.Desk.TButton", command=add).pack(side="right")
-        ttk.Button(actions, text="取消", style="Desk.TButton", command=dialog.destroy).pack(side="right", padx=(0, SM))
+        ttk.Button(actions, text="选择文件", style="Workbench.TButton", command=browse).pack(side="left")
+        ttk.Button(actions, text="绑定", style="Primary.Workbench.TButton", command=add).pack(side="right")
+        ttk.Button(actions, text="取消", style="Ghost.Workbench.TButton", command=dialog.destroy).pack(side="right", padx=(0, SM))
         dialog.bind("<Return>", lambda _: add())
         dialog.bind("<Escape>", lambda _: dialog.destroy())
         self._show_dialog(dialog, min(512, self.winfo_width() - EDGE), 206, picker.entry)
@@ -741,7 +855,7 @@ class SettingsWindow(tk.Toplevel):
     def _message(self, title, text, primary, confirm=False):
         dialog = self._dialog(title)
         width = min(438, self.winfo_width() - EDGE)
-        t = self.theme
+        t = self.colors
         tk.Label(dialog, text=title, bg=t["bg"], fg=t["text"], font=(*FONT_TITLE, "bold")).pack(
             anchor="w", padx=LG, pady=(LG, MD))
         tk.Label(dialog, text=text, bg=t["bg"], fg=t["muted"], font=FONT_BODY, justify="left",
@@ -755,10 +869,10 @@ class SettingsWindow(tk.Toplevel):
 
         actions = tk.Frame(dialog, bg=t["bg"])
         actions.pack(fill="x", padx=LG, pady=(LG, LG))
-        focus = ttk.Button(actions, text=primary, style="Primary.Desk.TButton", command=accept)
+        focus = ttk.Button(actions, text=primary, style="Primary.Workbench.TButton", command=accept)
         focus.pack(side="right")
         if confirm:
-            focus = ttk.Button(actions, text="取消", style="Desk.TButton", command=dialog.destroy)
+            focus = ttk.Button(actions, text="取消", style="Ghost.Workbench.TButton", command=dialog.destroy)
             focus.pack(side="right", padx=(0, SM))
         dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.update_idletasks()

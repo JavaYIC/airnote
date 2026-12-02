@@ -45,6 +45,9 @@ shcore.GetScaleFactorForMonitor.argtypes = [wintypes.HMONITOR, ctypes.POINTER(ct
 
 GA_ROOT = 2
 GWL_EXSTYLE = -20
+GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
@@ -61,6 +64,9 @@ DPI_AWARENESS_PER_MONITOR_AWARE = 2
 SPI_GETWORKAREA = 0x0030
 SPI_GETCLIENTAREAANIMATION = 0x1042
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWCP_ROUND = 2
 DWMWA_CAPTION_COLOR = 35
 DWMWA_TEXT_COLOR = 36
 
@@ -258,6 +264,23 @@ def window_position(widget):
     return widget.winfo_x(), widget.winfo_y()
 
 
+def prepare_settings_frame(widget):
+    """Use a custom caption and size grip with the Windows window shadow."""
+    hwnd = _window_handle(widget)
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+    # Captionless thick frames leave an unpainted light strip at the top.
+    user32.SetWindowLongW(hwnd, GWL_STYLE, style & ~(WS_CAPTION | WS_THICKFRAME))
+    extended = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (extended | WS_EX_TOOLWINDOW) & ~WS_EX_NOACTIVATE)
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED)
+    corner = wintypes.DWORD(DWMWCP_ROUND)
+    dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(corner), ctypes.sizeof(corner))
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return rect.right - rect.left, rect.bottom - rect.top
+
+
 def make_overlay(widget, *, activate=False, topmost=True):
     """Keep the overlay out of Alt+Tab and enable activation while editing."""
     window = widget.winfo_toplevel()
@@ -312,7 +335,7 @@ def _colorref(color):
     return red | green << 8 | blue << 16
 
 
-def set_title_theme(widget, dark, *, background=None, foreground=None):
+def set_title_theme(widget, dark, *, background=None, foreground=None, border=None):
     """Theme a native caption on Windows versions that expose DWM overrides."""
     hwnd = _window_handle(widget)
     values = [(DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark))]
@@ -320,6 +343,8 @@ def set_title_theme(widget, dark, *, background=None, foreground=None):
         values.append((DWMWA_CAPTION_COLOR, _colorref(background)))
     if foreground:
         values.append((DWMWA_TEXT_COLOR, _colorref(foreground)))
+    if border:
+        values.append((DWMWA_BORDER_COLOR, _colorref(border)))
     for attribute, value in values:
         data = wintypes.DWORD(value)
         dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(data), ctypes.sizeof(data))
