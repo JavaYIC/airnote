@@ -29,9 +29,14 @@ def initial_config():
             "text_color": None,
             "mode": "fixed", "topmost": True,
             "widget": "text", "widget_scale": 1.0, "timers": DEFAULT_TIMER_SETTINGS.copy(),
-            "fallback": DEFAULT_TEXT,
+            "fallback": DEFAULT_TEXT, "text_blocks": {},
             "profiles": {"anki.exe": {"name": "Anki", "text":
                 ANKI_TEXT}}}
+
+
+def new_text_block(text=DEFAULT_TEXT):
+    return {"text": text, "font_family": DEFAULT_FONT_FAMILY, "text_effect": DEFAULT_TEXT_EFFECT,
+            "text_color": None, "widget_scale": 1.0, "position": None, "topmost": True, "opacity": 1.0}
 
 
 def normalize_text_color(value):
@@ -40,6 +45,41 @@ def normalize_text_color(value):
         if len(digits) == 6 and all(digit in "0123456789abcdef" for digit in digits):
             return f"#{digits}"
     return None
+
+
+def _valid_position(position):
+    return position is None or (isinstance(position, list) and len(position) == 2
+                                and all(type(value) is int for value in position))
+
+
+def _validate_text_blocks(blocks):
+    if not isinstance(blocks, dict):
+        raise ValueError("文字块列表格式错误")
+    for block_id, block in blocks.items():
+        if not isinstance(block_id, str) or not block_id or not isinstance(block, dict):
+            raise ValueError("文字块格式错误")
+        if not isinstance(block.get("text"), str):
+            raise ValueError("文字块内容格式错误")
+        scale = block.get("widget_scale", 1.0)
+        if type(scale) not in (int, float) or not MIN_SCALE <= scale <= MAX_SCALE:
+            raise ValueError("文字块大小格式错误")
+        if not _valid_position(block.get("position")):
+            raise ValueError("文字块位置格式错误")
+        if type(block.get("topmost", True)) is not bool:
+            raise ValueError("文字块置顶设置格式错误")
+        opacity = block.get("opacity", 1.0)
+        if type(opacity) not in (int, float) or not .55 <= opacity <= 1:
+            raise ValueError("文字块透明度格式错误")
+
+
+def _normalize_text_blocks(blocks):
+    return {
+        block_id: {**new_text_block(), **block,
+                   "font_family": normalize_font_family(block.get("font_family")),
+                   "text_effect": normalize_text_effect(block.get("text_effect")),
+                   "text_color": normalize_text_color(block.get("text_color"))}
+        for block_id, block in blocks.items()
+    }
 
 
 def validate(data):
@@ -80,10 +120,9 @@ def validate(data):
     opacity = data.get("opacity", .94)
     if not isinstance(opacity, (int, float)) or not .55 <= opacity <= 1:
         raise ValueError("透明度格式错误")
-    position = data.get("position")
-    if position is not None and (not isinstance(position, list) or len(position) != 2
-                                 or not all(type(v) is int for v in position)):
+    if not _valid_position(data.get("position")):
         raise ValueError("窗口位置格式错误")
+    _validate_text_blocks(data.get("text_blocks", {}))
     return data
 
 
@@ -95,6 +134,7 @@ def load_config(path):
     data["font_family"] = normalize_font_family(data.get("font_family"))
     data["text_effect"] = normalize_text_effect(data.get("text_effect"))
     data["text_color"] = normalize_text_color(data.get("text_color"))
+    data["text_blocks"] = _normalize_text_blocks(data.get("text_blocks", {}))
     if "widget" not in data and data["fallback"] == "双击这行文字开始编辑":
         data["fallback"] = DEFAULT_TEXT
     if "mode" not in data:
@@ -110,7 +150,8 @@ def save_config(path, data):
     validate(data)
     data = {**data, "font_family": normalize_font_family(data.get("font_family")),
             "text_effect": normalize_text_effect(data.get("text_effect")),
-            "text_color": normalize_text_color(data.get("text_color"))}
+            "text_color": normalize_text_color(data.get("text_color")),
+            "text_blocks": _normalize_text_blocks(data.get("text_blocks", {}))}
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")

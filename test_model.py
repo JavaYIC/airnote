@@ -3,7 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from model import initial_config, resolve, load_config, save_config, LEGACY_FALLBACKS, DEFAULT_TEXT
+from model import (DEFAULT_TEXT, LEGACY_FALLBACKS, initial_config, load_config, new_text_block,
+                   resolve, save_config)
 
 
 class ConfigTests(unittest.TestCase):
@@ -63,6 +64,57 @@ class ConfigTests(unittest.TestCase):
             path.write_text(json.dumps({"version": 1, "fallback": "", "profiles": [], "opacity": .9}), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_config(path)
+
+    def test_legacy_config_preserves_primary_settings_when_blocks_are_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            legacy = initial_config()
+            legacy.pop("text_blocks")
+            legacy.update(fallback="旧便签，保留原文", text_color="#bc2349", text_effect="tech",
+                          position=[-300, 30], widget="pomodoro", widget_scale=1.4, mode="application")
+            legacy["profiles"]["anki.exe"]["text"] = "原来的应用提示"
+            raw = json.dumps(legacy, ensure_ascii=False)
+            path.write_text(raw, encoding="utf-8")
+            expected = {**legacy, "text_blocks": {}}
+            self.assertEqual(load_config(path), expected)
+            self.assertEqual(path.read_text(encoding="utf-8"), raw)
+            save_config(path, legacy)
+            self.assertEqual(load_config(path), expected)
+
+    def test_text_blocks_round_trip_independently(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            data = initial_config()
+            first = {**new_text_block("自定义文字\n  保留空格  "), "font_family": "等线", "text_effect": "jelly",
+                     "text_color": "  #Ab42eF ", "position": [-260, 20], "widget_scale": 1.65,
+                     "topmost": False, "opacity": .7}
+            data["text_blocks"] = {"first": first, "second": {"text": ""}}
+            save_config(path, data)
+            saved = load_config(path)
+            self.assertEqual(saved["text_blocks"], {
+                "first": {**first, "font_family": "DengXian", "text_color": "#ab42ef"},
+                "second": new_text_block(""),
+            })
+            saved["text_blocks"]["second"].update(text=LEGACY_FALLBACKS[0], position=[700, 520],
+                                                  text_color="#fedcba", text_effect="wave")
+            save_config(path, saved)
+            self.assertEqual(load_config(path), saved)
+            self.assertEqual(saved["text_blocks"]["first"]["position"], [-260, 20])
+            self.assertEqual(saved["fallback"], data["fallback"])
+
+    def test_invalid_text_block_does_not_replace_existing_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            data = initial_config()
+            save_config(path, data)
+            before = path.read_bytes()
+            for changes in ({"text": 2}, {"position": [True, 10]}, {"widget_scale": .5},
+                            {"topmost": 1}, {"opacity": 1.2}):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    save_config(path, {**data, "text_blocks": {"first": {**new_text_block(), **changes}}})
+            with self.assertRaises(ValueError):
+                save_config(path, {**data, "text_blocks": {"": new_text_block()}})
+            self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":

@@ -113,7 +113,8 @@ class WidgetTests(unittest.TestCase):
                         buttons = {widget.cget("text").strip(): widget for widget in descendants(menu)
                                    if isinstance(widget, tk.Button)}
                         observed.append(headings == {"组件", "倒计时"}
-                                        and set(buttons) == {"编辑组件", "窗口置顶", "显示组件", "设置…", "退出"}
+                                        and set(buttons) == {"编辑组件", "窗口置顶", "显示组件", "新建文字块",
+                                                             "管理文字块…", "设置…", "退出"}
                                         and all(button.cget("image") for button in buttons.values()))
                         buttons["退出"].invoke()
 
@@ -147,6 +148,69 @@ class WidgetTests(unittest.TestCase):
                     root.after_cancel(timeout)
                     if hint.tray is not None:
                         root.destroy()
+
+    def test_separate_text_blocks_keep_independent_drafts_and_restore(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            save_config(config_path, {**initial_config(), "fallback": "主便签", "position": [180, 120]})
+            with patch.object(app, "CONFIG_PATH", config_path), patch.object(app.win_api, "foreground", return_value=None):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    root.update()
+                    first = hint.blocks.add()
+                    first.editor.replace("1.0", "end-1c", "第一块")
+                    first.set_inline_option("font", "SimHei")
+                    first.set_inline_option("effect", "wave")
+                    first.set_inline_option("color", "#23aa88")
+                    first.edit_scale.set(1.35)
+                    first.fit_monitor(310, 245, repaint=True)
+                    first.save_edit()
+                    first.begin_edit()
+                    first.editor.insert("end-1c", "未保存")
+
+                    second = hint.blocks.add()
+                    second.editor.replace("1.0", "end-1c", "第二块")
+                    second.set_inline_option("effect", "comic")
+                    second.set_inline_option("color", "#f27838")
+                    second.fit_monitor(555, 360, repaint=True)
+                    second.save_edit()
+                    second.toggle_pin()
+                    second.set_opacity(.70)
+                    self.assertEqual(first.editor.get("1.0", "end-1c"), "第一块未保存")
+                    first.finish_edit()
+                    saved = load_config(config_path)
+                    one, two = saved["text_blocks"][first.key], saved["text_blocks"][second.key]
+                    self.assertEqual(saved["fallback"], "主便签")
+                    self.assertEqual((one["text"], one["font_family"], one["text_effect"], one["text_color"],
+                                      one["widget_scale"], one["position"], one["opacity"], one["topmost"]),
+                                     ("第一块", "SimHei", "wave", "#23aa88", 1.35, [310, 245], 1.0, True))
+                    self.assertEqual((two["text"], two["text_effect"], two["text_color"], two["position"],
+                                      two["opacity"], two["topmost"]),
+                                     ("第二块", "comic", "#f27838", [555, 360], .70, False))
+                    hint.change_widget("countdown")
+                    root.update()
+                    self.assertTrue(all(block.root.winfo_ismapped() for block in hint.blocks.windows.values()))
+                    hint.toggle_hidden()
+                    root.update()
+                    self.assertTrue(all(not block.root.winfo_ismapped() for block in hint.blocks.windows.values()))
+                finally:
+                    root.destroy()
+
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    root.update()
+                    self.assertEqual(set(hint.blocks.windows), set(saved["text_blocks"]))
+                    self.assertEqual(hint.blocks.windows[first.key].display_text, "第一块")
+                    self.assertEqual(hint.blocks.windows[second.key].position, (555, 360))
+                    self.assertEqual(hint.widget, "countdown")
+                finally:
+                    root.destroy()
 
     def test_opening_editor_when_hidden_restores_note_after_cancel(self):
         with tempfile.TemporaryDirectory() as directory:
