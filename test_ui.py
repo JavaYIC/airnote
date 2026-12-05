@@ -113,9 +113,11 @@ class WidgetTests(unittest.TestCase):
                         buttons = {widget.cget("text").strip(): widget for widget in descendants(menu)
                                    if isinstance(widget, tk.Button)}
                         observed.append(headings == {"组件", "倒计时"}
-                                        and set(buttons) == {"编辑组件", "窗口置顶", "显示组件", "新建文字块",
+                                        and set(buttons) == {"窗口置顶", "显示组件", "新建文字块",
                                                              "管理文字块…", "设置…", "退出"}
                                         and all(button.cget("image") for button in buttons.values()))
+                        observed.append(any(item and item.title == "编辑组件"
+                                            for item in hint.context_menu_items(tray=False)))
                         buttons["退出"].invoke()
 
                 def choose_countdown():
@@ -142,7 +144,7 @@ class WidgetTests(unittest.TestCase):
                 timeout = root.after(8000, root.quit)
                 try:
                     root.mainloop()
-                    self.assertEqual(observed, [True, True, True, True])
+                    self.assertEqual(observed, [True, True, True, True, True])
                     self.assertIsNone(hint.tray)
                 finally:
                     root.after_cancel(timeout)

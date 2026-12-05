@@ -2,6 +2,10 @@
 
 Windows 版可从 [GitHub Releases](https://github.com/JavaYIC/airnote/releases/latest) 下载。
 
+## v0.29.0
+
+- 移除托盘右键菜单中的「编辑组件」。可通过悬停齿轮或 `Ctrl + Alt + E` 进入编辑。
+
 ## v0.28.0
 
 - 托盘右键可新建多个透明文字块。每块单独保存文字、字体、特效、颜色、位置、大小、置顶和不透明度。

@@ -634,7 +634,7 @@ class DeskHint(InlineTextEditing):
                 MenuItem("跟随应用", lambda: self.change_mode("application"), self.mode == "application", icon="app"),
             )
         if tray:
-            items = (MenuHeading("组件", WIDGET_NAMES[self.widget]), edit, pin, visibility, None, *text_blocks, None)
+            items = (MenuHeading("组件", WIDGET_NAMES[self.widget]), pin, visibility, None, *text_blocks, None)
             if modes:
                 items += (MenuHeading("显示方式"), *modes, None)
             return (*items, settings, None, quit_item)
