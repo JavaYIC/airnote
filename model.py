@@ -1,17 +1,30 @@
 """Local configuration and application bindings; no UI dependencies."""
 import json
+import ntpath
 import os
+import tempfile
+from hashlib import sha256
 from pathlib import Path
-from themes import (DEFAULT_FONT_FAMILY, DEFAULT_TEXT_EFFECT, DEFAULT_THEME,
-                    normalize_font_family, normalize_text_effect)
-from timers import DEFAULT_TIMER_SETTINGS
+
+from themes import (
+    DEFAULT_FONT_FAMILY,
+    DEFAULT_TEXT_EFFECT,
+    DEFAULT_THEME,
+    normalize_font_family,
+    normalize_text_effect,
+)
+from timers import (
+    DEFAULT_TIMER_SETTINGS,
+    MAX_FOCUS_ROUNDS,
+    MAX_TIMER_SECONDS,
+    POMODORO_OPTIONS,
+    timer_preferences,
+)
 
 DEFAULT_TEXT = "悬停文字，点击齿轮编辑"
 WIDGET_KINDS = ("countdown", "text", "pomodoro")
 MIN_SCALE = .75
 MAX_SCALE = 2.0
-MAX_TIMER_SECONDS = 86400
-MAX_FOCUS_ROUNDS = 99
 # Only exact defaults shipped by earlier releases are upgraded. User-written
 # notes, including punctuation and spacing, must stay untouched.
 LEGACY_FALLBACKS = (
@@ -22,13 +35,21 @@ LEGACY_ANKI_TEXT = "空格    显示答案\n1 / 2 / 3 / 4    选择评分\nE    
 ANKI_TEXT = "空格 | 显示答案\n1 / 2 / 3 / 4 | 选择评分\nE | 编辑当前笔记"
 
 
+class ConfigError(ValueError):
+    """A configuration problem with a message safe to show in the UI."""
+
+
+class ConfigConflict(ConfigError):
+    """The user or another copy of the application changed the file."""
+
+
 def initial_config():
     return {"version": 1, "position": None, "opacity": 1.0, "theme": DEFAULT_THEME,
             "font_family": DEFAULT_FONT_FAMILY,
             "text_effect": DEFAULT_TEXT_EFFECT,
             "text_color": None,
             "mode": "fixed", "topmost": True,
-            "widget": "text", "widget_scale": 1.0, "timers": DEFAULT_TIMER_SETTINGS.copy(),
+            "widget": "text", "widget_scale": 1.0, "timers": timer_preferences({}),
             "fallback": DEFAULT_TEXT, "text_blocks": {},
             "profiles": {"anki.exe": {"name": "Anki", "text":
                 ANKI_TEXT}}}
@@ -49,27 +70,40 @@ def normalize_text_color(value):
 
 def _valid_position(position):
     return position is None or (isinstance(position, list) and len(position) == 2
-                                and all(type(value) is int for value in position))
+                                and all(type(value) is int and -(2**31) <= value < 2**31
+                                        for value in position))
+
+
+def _valid_text(value):
+    # Tcl cannot represent embedded NULs reliably, and an escaped lone UTF-16
+    # surrogate from JSON cannot be safely displayed or written back as UTF-8.
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _validate_text_blocks(blocks):
     if not isinstance(blocks, dict):
-        raise ValueError("文字块列表格式错误")
+        raise ConfigError("文字块列表格式错误")
     for block_id, block in blocks.items():
-        if not isinstance(block_id, str) or not block_id or not isinstance(block, dict):
-            raise ValueError("文字块格式错误")
-        if not isinstance(block.get("text"), str):
-            raise ValueError("文字块内容格式错误")
+        if not _valid_text(block_id) or not block_id or not isinstance(block, dict):
+            raise ConfigError("文字块格式错误")
+        if not _valid_text(block.get("text")):
+            raise ConfigError("文字块内容格式错误")
         scale = block.get("widget_scale", 1.0)
         if type(scale) not in (int, float) or not MIN_SCALE <= scale <= MAX_SCALE:
-            raise ValueError("文字块大小格式错误")
+            raise ConfigError("文字块大小格式错误")
         if not _valid_position(block.get("position")):
-            raise ValueError("文字块位置格式错误")
+            raise ConfigError("文字块位置格式错误")
         if type(block.get("topmost", True)) is not bool:
-            raise ValueError("文字块置顶设置格式错误")
+            raise ConfigError("文字块置顶设置格式错误")
         opacity = block.get("opacity", 1.0)
         if type(opacity) not in (int, float) or not .55 <= opacity <= 1:
-            raise ValueError("文字块透明度格式错误")
+            raise ConfigError("文字块透明度格式错误")
 
 
 def _normalize_text_blocks(blocks):
@@ -83,54 +117,84 @@ def _normalize_text_blocks(blocks):
 
 
 def validate(data):
-    if not isinstance(data, dict) or data.get("version") != 1:
-        raise ValueError("不支持的配置格式")
-    if not isinstance(data.get("fallback"), str):
-        raise ValueError("通用内容格式错误")
-    if not isinstance(data.get("theme", DEFAULT_THEME), str):
-        raise ValueError("皮肤格式错误")
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise ConfigError("不支持的配置格式")
+    if not _valid_text(data.get("fallback")):
+        raise ConfigError("通用内容格式错误")
+    if not _valid_text(data.get("theme", DEFAULT_THEME)):
+        raise ConfigError("皮肤格式错误")
     if data.get("mode", "application") not in ("fixed", "application"):
-        raise ValueError("显示模式格式错误")
+        raise ConfigError("显示模式格式错误")
     if type(data.get("topmost", True)) is not bool:
-        raise ValueError("置顶设置格式错误")
+        raise ConfigError("置顶设置格式错误")
     if data.get("widget", "text") not in WIDGET_KINDS:
-        raise ValueError("组件类型格式错误")
+        raise ConfigError("组件类型格式错误")
     scale = data.get("widget_scale", 1.0)
     if type(scale) not in (int, float) or not MIN_SCALE <= scale <= MAX_SCALE:
-        raise ValueError("组件大小格式错误")
+        raise ConfigError("组件大小格式错误")
     timers = data.get("timers", {})
     if not isinstance(timers, dict) or any(
             type(timers.get(key, default)) is not int or timers.get(key, default) < 1
             for key, default in DEFAULT_TIMER_SETTINGS.items()):
-        raise ValueError("计时器设置格式错误")
+        raise ConfigError("计时器设置格式错误")
+    if any(type(timers.get(key, default)) is not bool for key, default in POMODORO_OPTIONS.items()):
+        raise ConfigError("番茄钟选项格式错误")
     durations = {**DEFAULT_TIMER_SETTINGS, **timers}
     if durations["countdown_seconds"] > MAX_TIMER_SECONDS or durations["long_break_every"] > MAX_FOCUS_ROUNDS:
-        raise ValueError("计时器设置超出范围")
+        raise ConfigError("计时器设置超出范围")
     for key in ("focus_seconds", "short_break_seconds", "long_break_seconds"):
         if durations[key] > MAX_TIMER_SECONDS or durations[key] % 60:
-            raise ValueError("番茄钟时长须为有效的整分钟")
+            raise ConfigError("番茄钟时长须为有效的整分钟")
     profiles = data.get("profiles")
     if not isinstance(profiles, dict):
-        raise ValueError("应用绑定格式错误")
+        raise ConfigError("应用绑定格式错误")
     for key, value in profiles.items():
-        if not isinstance(key, str) or not isinstance(value, dict):
-            raise ValueError("应用绑定格式错误")
-        if not all(isinstance(value.get(k), str) for k in ("name", "text")):
-            raise ValueError("应用内容格式错误")
+        if not _valid_text(key) or not key.strip() or not isinstance(value, dict):
+            raise ConfigError("应用绑定格式错误")
+        if not all(_valid_text(value.get(k)) for k in ("name", "text")):
+            raise ConfigError("应用内容格式错误")
     opacity = data.get("opacity", .94)
-    if not isinstance(opacity, (int, float)) or not .55 <= opacity <= 1:
-        raise ValueError("透明度格式错误")
+    if type(opacity) not in (int, float) or not .55 <= opacity <= 1:
+        raise ConfigError("透明度格式错误")
     if not _valid_position(data.get("position")):
-        raise ValueError("窗口位置格式错误")
+        raise ConfigError("窗口位置格式错误")
     _validate_text_blocks(data.get("text_blocks", {}))
     return data
 
 
-def load_config(path):
-    path = Path(path)
-    if not path.exists():
-        return initial_config()
-    data = validate(json.loads(path.read_text(encoding="utf-8")))
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ConfigError("配置中存在重复字段，请保留一份后重试")
+        fields[key] = value
+    return fields
+
+
+def _read_bytes(path):
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _revision(raw):
+    return None if raw is None else sha256(raw).digest()
+
+
+def read_config(path):
+    """Read the bytes and their revision together, before any legacy migration."""
+    raw = _read_bytes(path)
+    if raw is None:
+        return initial_config(), None
+    try:
+        data = validate(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_fields))
+    except UnicodeDecodeError as error:
+        raise ConfigError("配置文件需要使用 UTF-8 编码") from error
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"配置格式错误，请检查第 {error.lineno} 行第 {error.colno} 列") from error
+    except RecursionError as error:
+        raise ConfigError("配置嵌套层级过多") from error
     data["font_family"] = normalize_font_family(data.get("font_family"))
     data["text_effect"] = normalize_text_effect(data.get("text_effect"))
     data["text_color"] = normalize_text_color(data.get("text_color"))
@@ -143,28 +207,79 @@ def load_config(path):
         for profile in data["profiles"].values():
             if profile["text"] == LEGACY_ANKI_TEXT:
                 profile["text"] = ANKI_TEXT
-    return data
+    return data, _revision(raw)
 
 
-def save_config(path, data):
+def load_config(path):
+    return read_config(path)[0]
+
+
+def save_config(path, data, *, expected_revision=...):
+    """Replace a complete, flushed document. Never truncate the current file."""
     validate(data)
     data = {**data, "font_family": normalize_font_family(data.get("font_family")),
             "text_effect": normalize_text_effect(data.get("text_effect")),
             "text_color": normalize_text_color(data.get("text_color")),
             "text_blocks": _normalize_text_blocks(data.get("text_blocks", {}))}
     path = Path(path)
+    raw = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    revision = _revision(raw)
+    if expected_revision == revision and _revision(_read_bytes(path)) == revision:
+        return revision
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if expected_revision is not ... and _revision(_read_bytes(path)) != expected_revision:
+            raise ConfigConflict("配置文件已在其他地方更改。请先复制本次修改，重启后再编辑。")
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return revision
+
+
+def binding_key(raw):
+    """Accept a process name or a full Windows path. Never run or open it."""
+    value = raw.strip().replace("/", "\\")
+    if len(value) > 1 and value.startswith('"') and value.endswith('"'):
+        value = value[1:-1]
+    drive, tail = ntpath.splitdrive(value)
+    name = ntpath.basename(tail)
+    if drive.startswith("\\\\"):
+        # Require both a server and a share, excluding device paths.
+        parts = drive[2:].split("\\")
+        valid_drive = len(parts) == 2 and all(p.strip() not in ("", ".", "..") and ":" not in p for p in parts)
+    else:
+        valid_drive = not drive or (len(drive) == 2 and drive[1] == ":" and drive[0].isascii()
+                                    and drive[0].isalpha())
+    if (not name.casefold().endswith(".exe") or not name[:-4].strip() or not valid_drive
+            or any(ord(c) < 32 or c in '*?"<>|' for c in value) or ":" in tail
+            or (drive and not tail.startswith("\\"))
+            or (not drive and "\\" in tail)):
+        raise ValueError("请填写程序名或完整路径，例如 anki.exe")
+    return ntpath.normpath(value).casefold()
 
 
 def profile_key(data, process, path=""):
     profiles = data["profiles"]
-    path, process = path.replace("/", "\\").casefold(), process.casefold()
-    if path in profiles:
-        return path
-    return process if process in profiles else ""
+    for candidate in (path, process):
+        if not candidate:
+            continue
+        candidate = candidate.replace("/", "\\").casefold()
+        if candidate in profiles:
+            return candidate
+        # Keep the original key in older or manually edited documents.
+        for stored in profiles:
+            if stored.replace("/", "\\").casefold() == candidate:
+                return stored
+    return ""
 
 
 def resolve(data, process, path=""):

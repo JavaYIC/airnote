@@ -1,13 +1,13 @@
 """Render native Windows glyph coverage for the desktop text effects."""
 
-from base64 import b64encode
 import ctypes
+import tkinter as tk
+import zlib
+from base64 import b64encode
 from ctypes import wintypes
 from functools import lru_cache
 from struct import pack
-import tkinter as tk
 from typing import NamedTuple
-import zlib
 
 from win_api import gdi32, user32
 

@@ -1,9 +1,9 @@
-"""Settings-only tokens and native ttk surfaces."""
+"""Shared semantic palettes and native ttk controls for NotePop dialogs."""
 import tkinter as tk
 from tkinter import ttk
 
-from themes import FONT_BODY, FONT_SMALL, RADIUS_SMALL, THEME_NAMES
-
+from glyph_bitmap import photo_mask, text_mask
+from themes import FONT_BODY, FONT_SMALL, RADIUS_SMALL, THEME_NAMES, THEMES
 
 _PAPER = {
     "bg": "#fcfcfc", "panel": "#ffffff", "input": "#ffffff", "toolbar": "#fcfcfc",
@@ -48,20 +48,27 @@ def _layout(element, family, child):
     ]})]
 
 
-def configure_settings_styles(root, palette, png):
-    """Install the workbench elements once, then update only their palette."""
-    if getattr(root, "_airnote_workbench_palette", None) == palette:
-        return
+def invoke_on_return(event, *, button=None):
+    # Only Ctrl+Enter belongs to the editor. Windows Tk sets bit 0x8
+    # for Num Lock even when the user presses Return on its own.
+    if not event.state & 0x4:
+        (button if button is not None else event.widget).invoke()
+        return "break"
+
+
+def _surfaces(root, name, png):
+    """Retain Tk images per interpreter. Timer previews have their own scope."""
     style = ttk.Style(root)
     if style.theme_use() != "clam":
         style.theme_use("clam")
-    images = getattr(root, "_airnote_workbench_images", None)
-    first = images is None
-    if first:
-        images = root._airnote_workbench_images = {}
-    t = palette
+    groups = getattr(root, "_notepop_plates", {})
+    if not groups and not root.bind_class("TButton", "<Return>"):
+        root.bind_class("TButton", "<Return>", invoke_on_return)
+    root._notepop_plates = groups
+    images: dict[tuple[str, str], tk.PhotoImage] = groups.setdefault(name, {})
+    first = not images
 
-    def plate(element, radius, tile, normal, **states):
+    def plate(element, radius, tile, normal, *, sticky="nsew", **states):
         for state, colors in (("normal", normal), *states.items()):
             key = element, state
             if colors is None:
@@ -75,10 +82,145 @@ def configure_settings_styles(root, palette, png):
             else:
                 images[key].configure(data=data)
         if first:
-            priority = ("disabled", "focus selected", "focus", "pressed", "selected", "active")
+            priority = ("disabled", "invalid", "focus selected", "pressed", "focus", "selected", "active")
             variants = [(state, images[element, state]) for state in priority if state in states]
             style.element_create(element, "image", images[element, "normal"], *variants,
-                                 sticky="nsew", border=(radius + 1,) * 4, padding=0)
+                                 sticky=sticky, border=(radius + 1,) * 4, padding=0)
+    return style, images, first, plate
+
+
+def _scale_style(style, plate, name, t):
+    trough, thumb = name + "Scale.trough", name + "Scale.slider"
+    plate(trough, 2, (32, 1), (t["control"], t["control"]), sticky="ew")
+    plate(thumb, 6, (1, 1), (t["accent"], t["accent"]),
+          active=(t["accent_hover"], t["accent_hover"]), focus=(t["accent"], t["focus"]),
+          pressed=(t["accent_hover"], t["focus"]))
+    layout = [(trough, {"sticky": "we", "children": [(thumb, {"side": "left"})]})]
+    style.layout(name + ".Horizontal.TScale", layout)
+    style.configure(name + ".Horizontal.TScale", background=t["bg"])
+
+
+def _theme_dropdown(picker, palette):
+    # Tk creates a Tcl-only listbox on first open and reuses it. Defaults
+    # affect future listboxes, while an existing one needs a live update.
+    colors = {"background": palette["panel"], "foreground": palette["text"],
+              "selectBackground": palette["selected"], "selectForeground": palette["selection_text"]}
+    for option, color in colors.items():
+        picker.option_add("*TCombobox*Listbox." + option, color)
+    tkapp = picker.tk
+    pending = [str(picker)]
+    while pending:
+        parent = pending.pop()
+        for child in tkapp.splitlist(tkapp.call("winfo", "children", parent)):
+            if tkapp.call("winfo", "class", child) == "Listbox":
+                for option, color in colors.items():
+                    tkapp.call(child, "configure", "-" + option.lower(), color)
+            else:
+                pending.append(child)
+
+
+def configure_timer_styles(root, t, png, *pickers):
+    if getattr(root, "_notepop_timer_palette", None) == t:
+        return
+    style, images, first, plate = _surfaces(root, "Timer", png)
+    bg, edge, surface, focus = t["bg"], t["input_border"], t["input"], t["focus"]
+    primary = t["primary"]
+    plate("TimerButton.plate", RADIUS_SMALL, (22, 10), (surface, edge),
+          active=(t["hover"], edge), pressed=(t["pressed"], edge), focus=(surface, focus))
+    plate("TimerPrimary.plate", RADIUS_SMALL, (22, 10), (primary, primary),
+          active=(t["primary_hover"], t["primary_hover"]), pressed=(t["primary_pressed"], t["primary_pressed"]),
+          focus=(primary, focus))
+    plate("TimerGhost.plate", RADIUS_SMALL, (12, 10), None, active=(t["hover"], t["hover"]),
+          pressed=(t["pressed"], t["pressed"]), focus=(bg, focus))
+    plate("TimerEntry.plate", RADIUS_SMALL, (40, 10), (surface, edge),
+          focus=(surface, focus), invalid=(surface, t["danger"]))
+    for name, element, ink, padding in (("Timer.TButton", "TimerButton", t["text"], 12),
+                                        ("Ghost.Timer.TButton", "TimerGhost", t["muted"], 12),
+                                        ("Primary.Timer.TButton", "TimerPrimary", t["primary_ink"], 18)):
+        if first:
+            style.layout(name, _layout(element + ".plate", "Button", "Button.label"))
+        style.configure(name, font=FONT_BODY, foreground=ink, anchor="center", padding=(padding, 7), width=0)
+        style.map(name, foreground=[("disabled", t["muted"])], background=[("", bg)])
+    if first:
+        images["Timer", "arrow"] = tk.PhotoImage(master=root, width=12, height=8)
+        style.element_create("TimerChoice.downarrow", "image", images["Timer", "arrow"])
+        style.layout("Timer.TEntry", _layout("TimerEntry.plate", "Entry", "Entry.textarea"))
+        style.layout("Timer.TCombobox", _combo_layout())
+    arrow = images["Timer", "arrow"]
+    for offset in range(5):
+        for x in (1 + offset, 10 - offset):
+            arrow.put(t["muted"], to=(x, 1 + offset, x + 1, 3 + offset))
+    for name in ("Timer.TEntry", "Timer.TCombobox"):
+        style.configure(name, padding=(9, 6), foreground=t["text"], insertcolor=t["text"],
+                        fieldbackground=surface, background=bg, arrowcolor=t["muted"], arrowsize=14,
+                        selectbackground=t["selected"], selectforeground=t["selection_text"])
+        style.map(name, foreground=[("disabled", t["muted"]), ("", t["text"])], background=[("", bg)],
+                  fieldbackground=[("disabled", t["control"]), ("", surface)], selectbackground=[("readonly", surface)],
+                  selectforeground=[("readonly", t["text"])])
+    style.configure("Timer.TFrame", background=bg)
+    style.configure("Timer.TLabel", font=FONT_BODY, background=bg, foreground=t["text"])
+    style.map("Timer.TLabel", foreground=[("disabled", t["muted"])])
+    style.configure("Timer.TCheckbutton", font=FONT_BODY, background=bg, foreground=t["text"],
+                    indicatorbackground=surface, indicatorforeground=t["text"], indicatorcolor=surface,
+                    bordercolor=edge, lightcolor=edge, darkcolor=edge, focuscolor=focus, padding=(0, 2))
+    style.map("Timer.TCheckbutton", foreground=[("", t["text"])], background=[("", bg)],
+              indicatorbackground=[("active", t["hover"]), ("selected", t["selected"])],
+              indicatorcolor=[("active", t["hover"]), ("selected", t["selected"])],
+              bordercolor=[("focus", focus), ("active", focus), ("selected", t["muted"])])
+    for picker in pickers:
+        _theme_dropdown(picker, t)
+    _scale_style(style, plate, "Timer", t)
+    root._notepop_timer_palette = t.copy()
+
+
+def _combo_layout():
+    return [("TimerEntry.plate", {"sticky": "nsew", "children": [
+        ("Combobox.padding", {"sticky": "nsew", "children": [
+            ("TimerChoice.downarrow", {"side": "right", "sticky": "e"}),
+            ("Combobox.textarea", {"sticky": "nsew"}),
+        ]}),
+    ]})]
+
+
+def configure_theme_choices(root, background, png):
+    """Use native radio selection and one set of preview images per Tk session."""
+    style, images, first, plate = _surfaces(root, "Choice", png)
+    if first:
+        sample = text_mask("Aa", "Segoe UI", 24, weight=600)
+        check = text_mask("✓", "Segoe UI Symbol", 16, bold=True)
+        images["Choice", "empty"] = tk.PhotoImage(master=root, width=check.width, height=check.height)
+    for key, theme in THEMES.items():
+        name = key + ".Choice"
+        if first:
+            ink, surface = theme["accent_ink"], theme["surface"]
+            plate(name + ".plate", 10, (84, 24), (surface, theme["border"]),
+                  active=(theme["hover"], theme["input_border"]), pressed=(theme["pressed"], ink),
+                  selected=(theme["chip"], ink), focus=(surface, theme["text"]),
+                  **{"focus selected": (theme["chip"], theme["text"])})
+            images[key, "sample"] = photo_mask(root, sample.width, sample.height, ink, sample.pixels)
+            images[key, "check"] = photo_mask(root, check.width, check.height, ink, check.pixels)
+            style.element_create(name + ".sample", "image", images[key, "sample"])
+            style.element_create(name + ".check", "image", images["Choice", "empty"],
+                                 ("selected", images[key, "check"]))
+            style.layout(name + ".TRadiobutton", [(name + ".plate", {"sticky": "nsew", "children": [
+                ("Radiobutton.padding", {"sticky": "nsew", "children": [
+                    (name + ".sample", {"side": "left", "sticky": "w"}),
+                    (name + ".check", {"side": "right", "sticky": "e"}),
+                    ("Radiobutton.label", {"sticky": "nsew"}),
+                ]}),
+            ]})])
+        style.configure(name + ".TRadiobutton", font=FONT_BODY, padding=(14, 15),
+                        foreground=theme["text"], background=background, anchor="center")
+        style.map(name + ".TRadiobutton", background=[("", background)], foreground=[("", theme["text"])])
+
+
+def configure_settings_styles(root, palette, png):
+    """Install the workbench elements once, then update only their palette."""
+    if getattr(root, "_notepop_workbench_palette", None) == palette:
+        return
+    style, images, first, plate = _surfaces(root, "Workbench", png)
+    t = palette
+    _scale_style(style, plate, "Workbench", t)
 
     bg, surface = t["bg"], t["input"]
     focus, border = t["focus"], t["input_border"]
@@ -147,7 +289,7 @@ def configure_settings_styles(root, palette, png):
         style.layout("SegmentGroup.Workbench.TFrame", [("WorkbenchSegmentGroup.plate", {"sticky": "nsew"})])
         style.layout("Workbench.Treeview.Row", [("WorkbenchTree.row", {"sticky": "nsew"})])
         style.layout("Workbench.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {
-            "sticky": "ns", "children": [("Vertical.Scrollbar.thumb", {"expand": 1, "sticky": "nsew"})],
+            "sticky": "ns", "children": [("Vertical.Scrollbar.thumb", {"expand": True, "sticky": "nsew"})],
         })])
 
     style.configure("Workbench.TNotebook", background=bg, borderwidth=0, tabmargins=0)
@@ -169,8 +311,9 @@ def configure_settings_styles(root, palette, png):
     style.configure("Workbench.Treeview", rowheight=34, font=FONT_BODY, borderwidth=0, relief="flat",
                     background=t["sidebar"], fieldbackground=t["sidebar"], foreground=t["text"],
                     bordercolor=t["sidebar"], lightcolor=t["sidebar"], darkcolor=t["sidebar"])
-    style.map("Workbench.Treeview", foreground=[("selected", t["text"])])
+    style.map("Workbench.Treeview", foreground=[("selected", t["text"])],
+              bordercolor=[("", t["sidebar"])])
     style.configure("Workbench.Vertical.TScrollbar", background=border, troughcolor=face,
                     bordercolor=face, borderwidth=0, arrowsize=7, lightcolor=border, darkcolor=border)
     style.map("Workbench.Vertical.TScrollbar", background=[("active", t["muted"])])
-    root._airnote_workbench_palette = palette.copy()
+    root._notepop_workbench_palette = palette.copy()

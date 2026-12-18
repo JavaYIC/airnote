@@ -1,26 +1,52 @@
 """Integration smoke test of our own Tk widgets, using isolated configuration."""
-from ctypes import wintypes
 import tempfile
-from pathlib import Path
 import tkinter as tk
+import unittest
+from ctypes import wintypes
+from pathlib import Path
 from tkinter import ttk
 from types import SimpleNamespace
-import unittest
+from typing import TypeVar
 from unittest.mock import patch
 
 from PIL import Image
 
 import app
+from ascii_text import AsciiText
 from color_picker import PRESET_COLORS
 from glyph_bitmap import Mask
-from raster_surface import WM_MOUSEWHEEL, WM_RBUTTONDOWN
-from hover_gear import (GEAR_ICON_INSET, GEAR_ICON_SIZE, GEAR_INK, GEAR_SIZE,
-                        WM_LBUTTONDOWN, WM_LBUTTONUP, fallback_gear_image, gear_pixels)
+from hover_gear import (
+    GEAR_ICON_INSET,
+    GEAR_ICON_SIZE,
+    GEAR_INK,
+    GEAR_SIZE,
+    WM_LBUTTONDOWN,
+    fallback_gear_image,
+    gear_pixels,
+)
+from hover_gear import WM_LBUTTONUP as GEAR_BUTTON_UP
 from model import initial_config, load_config, save_config
 from overlay import TEXT_KEY
+from raster_surface import WM_MOUSEWHEEL, WM_RBUTTONDOWN
 from tech_raster import build_glyph
-from themes import DEFAULT_FONT_FAMILY, TEXT_EFFECT_NAMES, font_options, get_theme, resolve_font_family
-from tray import NIN_SELECT, TrayIcon, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP
+from tech_text import TechText
+from text_effects import JellyText, WaveText
+from themes import (
+    DEFAULT_FONT_FAMILY,
+    TEXT_EFFECT_NAMES,
+    font_options,
+    get_theme,
+    resolve_font_family,
+)
+from tray import NIN_SELECT, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, TrayIcon
+
+T = TypeVar("T")
+
+
+def require(value: T | None) -> T:
+    if value is None:
+        raise AssertionError("Expected the widget or state to be present")
+    return value
 
 
 def descendants(widget):
@@ -36,12 +62,13 @@ class WidgetTests(unittest.TestCase):
         glyph = Image.frombytes("RGBa", size, pixels, "raw", "BGRa").convert("RGBA")
         light = Image.alpha_composite(Image.new("RGBA", size, "white"), glyph)
         dark = Image.alpha_composite(Image.new("RGBA", size, "#171719"), glyph)
-        self.assertGreater(sum(max(pixel[:3]) <= 180 for pixel in light.getdata()), 25)
-        self.assertGreater(sum(min(pixel[:3]) >= 85 for pixel in dark.getdata()), 25)
+        self.assertGreater(sum(max(pixel) <= 180 for pixel in zip(*[c.tobytes() for c in light.split()[:3]])), 25)
+        self.assertGreater(sum(min(pixel) >= 85 for pixel in zip(*[c.tobytes() for c in dark.split()[:3]])), 25)
         shadow = light.getpixel((GEAR_SIZE // 2, GEAR_ICON_INSET + GEAR_ICON_SIZE + 2))
+        assert isinstance(shadow, tuple)
         self.assertLess(max(shadow[:3]), 246)
-        self.assertEqual(glyph.getpixel((0, 0))[3], 1)
-        self.assertEqual(set(fallback_gear_image(GEAR_INK).getchannel("A").getdata()), {0, 255})
+        self.assertEqual(glyph.getchannel("A").getpixel((0, 0)), 1)
+        self.assertEqual(set(fallback_gear_image(GEAR_INK).getchannel("A").tobytes()), {0, 255})
 
     def test_read_window_and_hover_gear_follow_note_width(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -73,21 +100,21 @@ class WidgetTests(unittest.TestCase):
 
                         hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
                         root.update_idletasks()
-                        self.assertTrue(hint.content.gear.winfo_ismapped())
-                        gap = hint.content.gear.winfo_x() + GEAR_ICON_INSET - hint.content.bbox("all")[2]
+                        self.assertTrue(require(hint.content.gear).winfo_ismapped())
+                        gap = require(hint.content.gear).winfo_x() + GEAR_ICON_INSET - hint.content.bbox("all")[2]
                         self.assertGreaterEqual(gap, 4)
                         self.assertLessEqual(gap, 12)
                         hint.content.update_gear_at(None, None)
-                        self.assertFalse(hint.content.gear.winfo_manager())
+                        self.assertFalse(require(hint.content.gear).winfo_manager())
 
                     # The actual native surface receives clicks in the hollow center.
                     hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
-                    layer = hint.content.gear.layer
+                    layer = require(hint.content.gear).layer
                     self.assertTrue(layer.visible)
                     center = GEAR_SIZE // 2
                     point = center | (center << 16)
                     layer.handle_message(layer.hwnd, WM_LBUTTONDOWN, 1, point)
-                    layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, point)
+                    layer.handle_message(layer.hwnd, GEAR_BUTTON_UP, 0, point)
                     hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
                     self.assertTrue(hint.editing)
                     self.assertFalse(layer.visible)
@@ -113,7 +140,7 @@ class WidgetTests(unittest.TestCase):
                         buttons = {widget.cget("text").strip(): widget for widget in descendants(menu)
                                    if isinstance(widget, tk.Button)}
                         observed.append(headings == {"组件", "倒计时"}
-                                        and set(buttons) == {"窗口置顶", "显示组件", "新建文字块",
+                                        and set(buttons) == {"窗口置顶", "显示组件", "番茄钟…", "新建文字块",
                                                              "管理文字块…", "设置…", "退出"}
                                         and all(button.cget("image") for button in buttons.values()))
                         observed.append(any(item and item.title == "编辑组件"
@@ -131,7 +158,7 @@ class WidgetTests(unittest.TestCase):
                     hint.toggle_hidden()
                     send_tray_message(WM_CONTEXTMENU if tray.version4 else WM_RBUTTONUP)
 
-                hint.tray = TrayIcon("AirNote Test", app.ICON, choose_countdown, exit_from_menu)
+                hint.tray = TrayIcon(f"{app.APP_NAME} Test", app.ICON, choose_countdown, exit_from_menu)
                 tray = hint.tray
                 post_message = app.win_api.user32.PostMessageW
                 post_message.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -163,6 +190,7 @@ class WidgetTests(unittest.TestCase):
                     hint.show_overlay()
                     root.update()
                     first = hint.blocks.add()
+                    self.assertEqual(first.root.title(), f"{app.APP_NAME} 文字块")
                     first.editor.replace("1.0", "end-1c", "第一块")
                     first.set_inline_option("font", "SimHei")
                     first.set_inline_option("effect", "wave")
@@ -234,7 +262,7 @@ class WidgetTests(unittest.TestCase):
                     self.assertFalse(hint.hidden)
                     self.assertTrue(root.attributes("-topmost"))
                     self.assertEqual(root.pack_slaves(), [hint.editor])
-                    self.assertTrue(hint.format_bar.winfo_ismapped())
+                    self.assertTrue(require(hint.format_bar).winfo_ismapped())
 
                     hint.finish_edit()
                     root.update_idletasks()
@@ -271,7 +299,7 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(saved["timers"]["countdown_seconds"], 9)
                     self.assertEqual(saved["widget_scale"], 1.25)
                     self.assertEqual(saved["theme"], "paper")
-                    self.assertEqual(saved["position"], list(hint.position))
+                    self.assertEqual(saved["position"], list(require(hint.position)))
                     self.assertGreater(hint.width, width)
                     self.assertEqual(hint.display_text, "00:09")
                     root.update_idletasks()
@@ -312,7 +340,7 @@ class WidgetTests(unittest.TestCase):
                     save.invoke()
                     root.update()
                     self.assertEqual(load_config(config_path)["fallback"], "测试通用提示\nCtrl + A")
-                    hint.settings.close()
+                    require(hint.settings).close()
                     hint.poll()
                     self.assertEqual(hint.display_text, "测试通用提示\nCtrl + A")
                     hint.toggle_hidden()
@@ -337,14 +365,14 @@ class WidgetTests(unittest.TestCase):
                 try:
                     hint = app.DeskHint(root)
                     self.assertEqual(hint.mode, "fixed")
-                    self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
+                    self.assertEqual(str(root.attributes("-transparentcolor")), TEXT_KEY)
                     self.assertEqual(root.pack_slaves(), [hint.content])
                     plain = "  保留  空格 | 保留竖线\n第二行\t制表符\n"
                     hint.begin_edit()
-                    self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
+                    self.assertEqual(str(root.attributes("-transparentcolor")), TEXT_KEY)
                     self.assertEqual(root.pack_slaves(), [hint.editor])
                     self.assertEqual(hint.editor.cget("font"), str(hint.content.font))
-                    bar = hint.format_bar
+                    bar = require(hint.format_bar)
                     self.assertEqual(tuple(bar.buttons), ("font", "style", "color"))
                     fonts = font_options(root)
                     family = next((name for name in fonts if name != DEFAULT_FONT_FAMILY), DEFAULT_FONT_FAMILY)
@@ -361,7 +389,7 @@ class WidgetTests(unittest.TestCase):
                     hint.editor.delete("1.0", "end")
                     hint.editor.insert("1.0", plain)
                     hint.save_on_right_click(None)
-                    self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
+                    self.assertEqual(str(root.attributes("-transparentcolor")), TEXT_KEY)
                     self.assertEqual(root.pack_slaves(), [hint.content])
                     self.assertIsNone(hint.format_bar)
                     saved = load_config(config_path)
@@ -426,33 +454,40 @@ class WidgetTests(unittest.TestCase):
                 try:
                     hint = app.DeskHint(root)
                     hint.show_overlay()
-                    self.assertEqual(set(TEXT_EFFECT_NAMES), {"comic", "wave", "jelly", "ascii", "tech"})
+                    self.assertEqual(set(TEXT_EFFECT_NAMES), {"comic", "wave", "jelly", "ascii", "tech", "glitch"})
                     for effect, label in TEXT_EFFECT_NAMES.items():
                         hint.begin_edit()
-                        hint.format_bar.buttons["style"].invoke()
+                        require(hint.format_bar).buttons["style"].invoke()
                         choices = {widget.cget("text").strip("✓ "): widget for widget in descendants(hint.menu)
                                    if isinstance(widget, tk.Button)}
-                        self.assertEqual(set(choices), set(TEXT_EFFECT_NAMES.values()))
+                        expected = set(TEXT_EFFECT_NAMES.values())
+                        if hint.edit_effect != "plain":
+                            expected.add("恢复普通文字")
+                        self.assertEqual(set(choices), expected)
                         choices[label].invoke()
                         if effect in ("comic", "wave", "jelly"):
                             self.assertTrue(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
-                        self.assertEqual(root.attributes("-transparentcolor"), TEXT_KEY)
+                        self.assertEqual(str(root.attributes("-transparentcolor")), TEXT_KEY)
                         self.assertIsNotNone(hint.format_bar)
                         hint.save_on_right_click(None)
                         self.assertEqual(load_config(config_path)["text_effect"], effect)
                         self.assertEqual(load_config(config_path)["theme"], "paper")
                         self.assertFalse(hint.editing)
                         self.assertEqual(hint.content.text, "BOOM！ 彩色文字")
-                        if effect in ("wave", "jelly", "tech"):
+                        if effect in ("wave", "jelly", "tech", "glitch"):
                             root.update_idletasks()
                             self.assertTrue(hint.content.raster.layer.visible)
                         else:
                             self.assertGreater(len(hint.content.find_all()), 1)
                     hint.begin_edit()
-                    hint.set_inline_option("effect", "plain")
+                    require(hint.format_bar).buttons["style"].invoke()
+                    reset = next(w for w in descendants(hint.menu)
+                                 if isinstance(w, tk.Button) and "恢复普通文字" in w.cget("text"))
+                    reset.invoke()
+                    self.assertEqual(hint.edit_effect, "plain")
                     self.assertFalse(any(hint.editor.tag_ranges(tag) for tag in hint.effect_tags))
                     hint.finish_edit()
-                    self.assertEqual(load_config(config_path)["text_effect"], "tech")
+                    self.assertEqual(load_config(config_path)["text_effect"], "glitch")
                     hint.change_widget("countdown")
                     self.assertEqual(hint.display_text, "05:00")
                     self.assertEqual(len(hint.content.find_withtag("clock")), 1)
@@ -475,7 +510,7 @@ class WidgetTests(unittest.TestCase):
 
                     def pick():
                         hint.begin_edit()
-                        hint.format_bar.buttons["color"].invoke()
+                        require(hint.format_bar).buttons["color"].invoke()
                         root.update()
                         return hint.menu
 
@@ -484,7 +519,7 @@ class WidgetTests(unittest.TestCase):
                     swatch = picker.swatches[preset]
                     swatch.event_generate("<Enter>")
                     root.update_idletasks()
-                    self.assertEqual(hint.preview_canvas.text_color, preset)
+                    self.assertEqual(require(hint.preview_canvas).text_color, preset)
                     self.assertEqual(load_config(config_path), original)
                     swatch.event_generate("<Leave>")
                     root.update_idletasks()
@@ -494,12 +529,12 @@ class WidgetTests(unittest.TestCase):
                     self.assertEqual(picker.apply_button.cget("state"), "disabled")
                     picker.hex_value.set(" 888888 ")
                     root.update_idletasks()
-                    self.assertEqual(hint.preview_canvas.itemcget("note_ink", "fill"), "#898989")
+                    self.assertEqual(require(hint.preview_canvas).itemcget("note_ink", "fill"), "#898989")
                     picker.apply_button.invoke()
                     self.assertIsNone(hint.menu)
                     self.assertEqual(hint.edit_color, "#888888")
                     self.assertEqual(load_config(config_path), original)
-                    hint.format_bar.done.invoke()
+                    require(hint.format_bar).done.invoke()
                     self.assertEqual(load_config(config_path)["text_color"], "#888888")
                     self.assertEqual(hint.content.itemcget("note_ink", "fill"), "#898989")
 
@@ -508,7 +543,7 @@ class WidgetTests(unittest.TestCase):
                     hint.finish_edit()
                     self.assertEqual(hint.content.text_color, "#888888")
                     pick().default_button.invoke()
-                    hint.format_bar.done.invoke()
+                    require(hint.format_bar).done.invoke()
                     self.assertIsNone(load_config(config_path)["text_color"])
                     self.assertEqual(hint.content.itemcget("note_ink", "fill"), get_theme("paper")["text"])
                 finally:
@@ -545,7 +580,9 @@ class WidgetTests(unittest.TestCase):
                             settle(100)
                             renderer = canvas.effect_renderers[effect]
 
-                            def positions():
+                            assert isinstance(renderer, (JellyText, WaveText))
+
+                            def positions(renderer=renderer):
                                 return tuple((frame.x, frame.y, frame.frame.size) for frame in renderer.frames)
 
                             geometry = root.geometry()
@@ -566,6 +603,48 @@ class WidgetTests(unittest.TestCase):
                             self.assertEqual(positions(), still)
                             self.assertIsNone(renderer.job)
                             self.assertEqual(load_config(config_path)["fallback"], text)
+                finally:
+                    root.destroy()
+
+    def test_glitch_animates_inside_fixed_bounds_and_stops_when_hidden(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            save_config(config_path, {**initial_config(), "fallback": "Glitch 故障",
+                                      "text_effect": "glitch", "text_color": "#325874", "position": [180, 120]})
+            with (patch.object(app, "CONFIG_PATH", config_path),
+                  patch.object(app.win_api, "foreground", return_value=None),
+                  patch.object(app.win_api, "animations_enabled", return_value=True)):
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    hint = app.DeskHint(root)
+                    hint.show_overlay()
+                    root.update()
+                    canvas = hint.content
+
+                    def settle(milliseconds):
+                        ready = tk.BooleanVar(root)
+                        root.after(milliseconds, ready.set, True)
+                        root.wait_variable(ready)
+                        root.update_idletasks()
+
+                    def frames():
+                        return tuple((tile.x, tile.y, tile.frame.size, tile.frame.tobytes())
+                                     for tile in canvas.raster.frames)
+
+                    settle(70)
+                    geometry, start = root.geometry(), frames()
+                    self.assertTrue(start and canvas.raster.layer.visible)
+                    for _ in range(8):
+                        settle(70)
+                        self.assertEqual(root.geometry(), geometry)
+                        if frames() != start:
+                            break
+                    self.assertNotEqual(frames(), start)
+                    hint.toggle_hidden()
+                    root.update_idletasks()
+                    self.assertIsNone(canvas.effect_renderers["glitch"].job)
+                    self.assertFalse(canvas.raster.layer.visible)
                 finally:
                     root.destroy()
 
@@ -611,7 +690,7 @@ class WidgetTests(unittest.TestCase):
                         self.fail("The ASCII raster stayed static")
 
                     hint.begin_edit()
-                    hint.format_bar.buttons["style"].invoke()
+                    require(hint.format_bar).buttons["style"].invoke()
                     root.update()
                     row = next(widget for widget in descendants(hint.menu)
                                if isinstance(widget, tk.Button) and TEXT_EFFECT_NAMES["ascii"] in widget.cget("text"))
@@ -622,6 +701,7 @@ class WidgetTests(unittest.TestCase):
                     hint.save_edit()
                     canvas = hint.content
                     renderer = canvas.effect_renderers["ascii"]
+                    assert isinstance(renderer, AsciiText)
                     outside = (-100000, -100000)
                     with patch.object(canvas, "winfo_pointerxy", return_value=outside) as mouse:
                         assert_animated(canvas)
@@ -719,7 +799,7 @@ class WidgetTests(unittest.TestCase):
                 self.assertGreaterEqual(sum(coverage <= 8 for coverage in vertical), 4)
                 self.assertEqual(outline.getpixel((12, 24)), 0)
                 composed = Image.alpha_composite(background, glyph.outline).convert("L")
-                self.assertLess(composed.getextrema()[0], 214)
+                self.assertLess(min(composed.tobytes()), 214)
 
     def test_tech_outlines_one_glyph_and_returns_it_after_a_drag(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -736,6 +816,7 @@ class WidgetTests(unittest.TestCase):
                     hint.show_overlay()
                     canvas = hint.content
                     renderer = canvas.effect_renderers["tech"]
+                    assert isinstance(renderer, TechText)
                     layer = canvas.raster.layer
 
                     def settle(milliseconds):
@@ -812,7 +893,7 @@ class WidgetTests(unittest.TestCase):
                     initial_position = hint.position
 
                     def open_menu(kind):
-                        hint.format_bar.buttons[kind].invoke()
+                        require(hint.format_bar).buttons[kind].invoke()
                         root.update()
 
                     def row(label):
@@ -833,7 +914,7 @@ class WidgetTests(unittest.TestCase):
                     font_row = row(fonts[candidate])
                     font_row.event_generate("<Enter>")
                     root.update_idletasks()
-                    preview = hint.preview_canvas
+                    preview = require(hint.preview_canvas)
                     self.assertTrue(preview.winfo_ismapped())
                     self.assertEqual(preview.text, draft)
                     self.assertEqual(preview.font.cget("family"), resolve_font_family(root, candidate))
@@ -854,7 +935,9 @@ class WidgetTests(unittest.TestCase):
                         self.assertEqual(preview.text_effect, effect)
                         self.assertEqual(preview.theme, get_theme("paper"))
                         if effect == "tech":
-                            self.assertTrue(preview.effect_renderers[effect].glyphs)
+                            renderer = preview.effect_renderers[effect]
+                            assert isinstance(renderer, TechText)
+                            self.assertTrue(renderer.glyphs)
                         else:
                             self.assertTrue(preview.find_withtag(f"{effect}_text"))
                         item.event_generate("<Leave>")
@@ -876,7 +959,7 @@ class WidgetTests(unittest.TestCase):
                     assert_editor_unchanged()
                     open_menu("style")
                     row("果冻拉伸文字").event_generate("<Enter>")
-                    hint.menu.event_generate("<Button-3>", x=2, y=2)
+                    require(hint.menu).event_generate("<Button-3>", x=2, y=2)
                     root.update_idletasks()
                     self.assertFalse(hint.editing)
                     self.assertIsNone(hint.preview_origin)

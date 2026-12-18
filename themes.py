@@ -1,4 +1,4 @@
-"""DeskHint theme, spacing, radius, and motion tokens.
+"""NotePop theme, spacing, radius, and motion tokens.
 
 The optional colored skins use the Radix Colors sRGB scales:
 https://www.radix-ui.com/colors/docs/palette-composition/understanding-the-scale
@@ -6,12 +6,14 @@ https://github.com/radix-ui/colors/blob/main/src/light.ts
 https://github.com/radix-ui/colors/blob/main/src/dark.ts
 
 Scale roles: 1/2 backgrounds; 3 normal, 4 hover and 5 selected controls;
-6 separators, 7 control borders, 8 focus; 9/10 solid actions; 11/12 text.
+6 separators, 7 control borders; 9/10 solid actions; 10/11 focus; 11/12 text.
 Colors are opaque sRGB tokens. Desktop window transparency can alter contrast
 against the underlying app; an opaque window is the most legible choice.
 """
 
 DEFAULT_THEME = "slate"
+DEFAULT_POMODORO_STYLE = "book"
+POMODORO_STYLES = {"book": "书页", "classic": "经典"}
 STROKE = 1.45
 SPACE = (4, 8, 12, 16, 24)
 RADIUS_SMALL = 8
@@ -20,7 +22,7 @@ RADIUS_POPUP = 16
 MOTION_MS = 160
 POPUP_MS = 200
 
-# Negative Tk font sizes mean pixels rather than points. Keep three sizes only.
+# Negative Tk font sizes mean logical pixels. Dialogs use small, body and title.
 FONT_SMALL = ("Microsoft YaHei UI", -12)
 FONT_BODY = ("Microsoft YaHei UI", -14)
 FONT_TITLE = ("Microsoft YaHei UI", -18)
@@ -50,14 +52,19 @@ def normalize_font_family(family):
     return _FONT_KEYS.get(family.strip().casefold(), DEFAULT_FONT_FAMILY)
 
 
-def _installed_fonts(widget):
-    names = widget.tk.splitlist(widget.tk.call("font", "families"))
-    return {name.casefold(): name for name in names}
+def _installed_fonts(widget, *, refresh=False):
+    # Font enumeration can take longer than an entire preview frame. Keep
+    # it local to this window and refresh when the font chooser is opened.
+    window = widget.winfo_toplevel()
+    if refresh or not hasattr(window, "_notepop_fonts"):
+        names = widget.tk.splitlist(widget.tk.call("font", "families"))
+        window._notepop_fonts = {name.casefold(): name for name in names}
+    return window._notepop_fonts
 
 
 def font_options(widget):
     """List available font choices with stable keys and Chinese labels."""
-    installed = _installed_fonts(widget)
+    installed = _installed_fonts(widget, refresh=True)
     return {family: label for family, label in FONT_FAMILIES.items()
             if (family == DEFAULT_FONT_FAMILY or family.casefold() in installed
                 or label.casefold() in installed)}
@@ -100,18 +107,27 @@ PALETTES = {
 }
 
 
+def mix_color(old, new, fraction):
+    values = [round(int(old[i:i + 2], 16) * (1 - fraction)
+                    + int(new[i:i + 2], 16) * fraction) for i in (1, 3, 5)]
+    return "#{:02x}{:02x}{:02x}".format(*values)
+
+
 def _theme(name, mode, neutral, accent=None, accent_text="#ffffff"):
     n = PALETTES[neutral]
     a = PALETTES[accent or neutral]
+    # Interpolate adjacent Radix steps where the unmodified step loses
+    # contrast on selected rows, pressed buttons and focused fields.
+    ink = a[10] if mode == "dark" else mix_color(a[10], a[11], .22)
     return {
         "name": name, "mode": mode,
         "bg": n[0], "panel": n[1], "toolbar": n[1],
         "control": n[2], "hover": n[3], "selected": a[4],
-        "text": n[11], "muted": n[10],
-        "accent": a[8], "accent_hover": a[9], "accent_text": accent_text,
-        "accent_ink": a[10], "border": n[5], "input_border": n[6],
-        "focus": a[7], "selection_text": a[11], "surface": n[1],
-        "input": n[0], "pressed": n[4], "success": a[10],
+        "text": n[11], "muted": n[10] if mode == "dark" else mix_color(n[10], n[11], .12),
+        "accent": a[8], "accent_hover": mix_color(a[8], a[9], .6), "accent_text": accent_text,
+        "accent_ink": ink, "border": n[5], "input_border": n[6],
+        "focus": mix_color(a[9], a[10], .25), "selection_text": a[11], "surface": n[1],
+        "input": n[0], "pressed": n[4], "success": ink,
         "danger": "#ffa6a6" if mode == "dark" else "#9e3131",
         "highlight": n[5] if mode == "dark" else "#ffffff",
         "chip": a[2], "shadow": n[0] if mode == "dark" else n[5],
@@ -167,6 +183,7 @@ TEXT_EFFECT_NAMES = {
     "jelly": "果冻拉伸文字",
     "ascii": "ASCII 字符文字",
     "tech": "科技描边文字",
+    "glitch": "故障文字",
 }
 
 
@@ -179,12 +196,6 @@ def normalize_text_effect(effect):
 def get_theme(theme_id=DEFAULT_THEME):
     """Return an independent token dictionary, tolerating older/future configs."""
     return THEMES.get(theme_id, THEMES[DEFAULT_THEME]).copy()
-
-
-def mix_color(old, new, fraction):
-    values = [round(int(old[i:i + 2], 16) * (1 - fraction)
-                    + int(new[i:i + 2], 16) * fraction) for i in (1, 3, 5)]
-    return "#{:02x}{:02x}{:02x}".format(*values)
 
 
 def interpolate_theme(old, new, fraction):

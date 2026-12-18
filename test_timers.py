@@ -1,6 +1,12 @@
 import unittest
 
-from timers import Timer, format_time
+from timers import (
+    Timer,
+    TimerInputError,
+    format_time,
+    parse_timer_fields,
+    timer_preferences,
+)
 
 
 class Clock:
@@ -100,6 +106,60 @@ class TimerTests(unittest.TestCase):
         self.assertIsNone(timer.tick())
         self.assertEqual(timer.phase, "long_break")
 
+    def test_auto_rest_counts_from_deadline_and_waits_for_the_next_focus(self):
+        timer = Timer("pomodoro", timer_preferences({"countdown_seconds": 10}), clock=self.clock)
+        timer.configure({"focus_seconds": 60, "short_break_seconds": 120, "long_break_every": 1})
+        timer.start()
+        self.clock.advance(62.4)
+        self.assertEqual(timer.tick(), "focus")
+        self.assertEqual((timer.phase, timer.seconds_left, timer.completed_focus), ("short_break", 118, 1))
+        self.assertTrue(timer.running)
+        timer.pause()
+        self.clock.advance(20)
+        self.assertIsNone(timer.tick())
+        self.assertEqual(timer.seconds_left, 118)
+        timer.start()
+        self.clock.advance(118)
+        self.assertEqual(timer.tick(), "short_break")
+        self.assertEqual((timer.phase, timer.started, timer.seconds_left), ("focus", False, 60))
+        self.clock.advance(500)
+        self.assertIsNone(timer.tick())
+        self.assertEqual(timer.completed_focus, 1)
+
+    def test_auto_rest_uses_long_break_and_catches_up_after_sleep(self):
+        timer = Timer("pomodoro", {"auto_start_break": True, "long_break_enabled": True,
+                                   "long_break_every": 2, "focus_seconds": 60, "short_break_seconds": 30,
+                                   "long_break_seconds": 180}, clock=self.clock)
+        timer.start()
+        self.clock.advance(90)
+        self.assertEqual(timer.tick(), "focus")
+        self.assertEqual((timer.phase, timer.running, timer.completed_focus), ("focus", False, 1))
+        self.assertIsNone(timer.tick())
+        timer.start()
+        self.clock.advance(60)
+        timer.tick()
+        self.assertEqual((timer.phase, timer.running, timer.seconds_left), ("long_break", True, 180))
+        self.clock.advance(3600)
+        self.assertEqual(timer.tick(), "long_break")
+        self.assertEqual((timer.phase, timer.running, timer.completed_focus), ("focus", False, 2))
+
+    def test_legacy_and_simple_clocks_have_explicit_schedules(self):
+        legacy = Timer("pomodoro", timer_preferences({"focus_seconds": 60, "long_break_every": 1}),
+                       clock=self.clock)
+        legacy.start()
+        self.clock.advance(60)
+        legacy.tick()
+        self.assertEqual((legacy.phase, legacy.running), ("long_break", False))
+        modern = Timer("pomodoro", timer_preferences({}), clock=self.clock)
+        self.assertTrue(modern.auto_start_break)
+        self.assertFalse(modern.long_break_enabled)
+        with self.assertRaises(ValueError):
+            modern.configure({"focus_seconds": 120, "long_break_enabled": 1})
+        self.assertEqual(modern.seconds_left, 1500)
+        self.assertEqual(parse_timer_fields("pomodoro", {"focus_seconds": "45", "short_break_seconds": "8"},
+                                            long_break_enabled=False),
+                         {"focus_seconds": 2700, "short_break_seconds": 480})
+
     def test_invalid_settings_leave_the_previous_configuration_available(self):
         timer = Timer("countdown", {"countdown_seconds": 10}, clock=self.clock)
         with self.assertRaises(ValueError):
@@ -112,6 +172,23 @@ class TimerTests(unittest.TestCase):
         self.assertEqual(format_time(.1), "00:01")
         self.assertEqual(format_time(61), "01:01")
         self.assertEqual(format_time(3661), "1:01:01")
+
+    def test_editor_limits_and_invalid_field_focus(self):
+        self.assertEqual(parse_timer_fields("countdown", {"minutes": "１４４０", "seconds": "0"}),
+                         {"countdown_seconds": 86400})
+        for minutes, seconds, target in (("1440", "1", "seconds"), ("0", "0", "seconds"),
+                                         ("1", "60", "seconds"), ("1_0", "10", "minutes"),
+                                         ("-1", "2", "minutes"), ("9" * 5000, "2", "minutes")):
+            with self.subTest(target=target), self.assertRaises(TimerInputError) as caught:
+                parse_timer_fields("countdown", {"minutes": minutes, "seconds": seconds})
+            self.assertEqual(caught.exception.field, target)
+        fields = {"focus_seconds": "25", "short_break_seconds": "5", "long_break_seconds": "15",
+                  "long_break_every": "4"}
+        self.assertEqual(parse_timer_fields("pomodoro", fields)["focus_seconds"], 1500)
+        for name in fields:
+            with self.subTest(name=name), self.assertRaises(TimerInputError) as caught:
+                parse_timer_fields("pomodoro", {**fields, name: "0"})
+            self.assertEqual(caught.exception.field, name)
 
 
 if __name__ == "__main__":

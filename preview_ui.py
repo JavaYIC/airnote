@@ -1,16 +1,15 @@
 """Run the real Tk interface against isolated notes, with optional PNG capture."""
 import argparse
 import ctypes
-from ctypes import wintypes
-from pathlib import Path
 import tempfile
 import tkinter as tk
+from ctypes import wintypes
+from pathlib import Path
 from unittest.mock import patch
 
 import app
 from model import initial_config, save_config
 from themes import THEMES
-
 
 NOTE = (
     "今天要完成\n"
@@ -35,9 +34,9 @@ NOTES = {
 
 def capture_window(widget, path):
     """Capture the mapped HWND even when the caller cannot read the desktop."""
-    from PIL import Image, ImageChops
     import win32gui
     import win32ui
+    from PIL import Image, ImageChops
 
     child = widget.winfo_id()
     get_ancestor = ctypes.windll.user32.GetAncestor
@@ -46,7 +45,7 @@ def capture_window(widget, path):
     hwnd = get_ancestor(child, 2) or child
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
     width, height = right - left, bottom - top
-    color_key = widget.attributes("-transparentcolor")
+    color_key = str(widget.attributes("-transparentcolor"))
     window_handle = win32gui.GetWindowDC(hwnd)
     window_dc = win32ui.CreateDCFromHandle(window_handle)
     capture_dc = window_dc.CreateCompatibleDC()
@@ -133,18 +132,20 @@ def main():
             hint = app.DeskHint(root)
             hint.show_overlay()
             root.update()
-            target = root
+            target: tk.Tk | tk.Toplevel = root
             if options.settings or options.bindings:
                 hint.open_settings()
+                assert hint.settings is not None
                 target = hint.settings
                 if options.settings:
-                    target.notebook.select(target.appearance_page)
+                    hint.settings.notebook.select(hint.settings.appearance_page)
                 target.lift(root)
                 target.focus_force()
             elif options.edit:
                 hint.begin_edit()
             elif options.menu:
                 hint.toggle_menu()
+                assert hint.menu is not None
                 target = hint.menu
             if not options.capture:
                 root.mainloop()

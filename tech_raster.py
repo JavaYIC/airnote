@@ -2,16 +2,31 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from functools import lru_cache
+from dataclasses import dataclass
+from functools import cached_property, lru_cache
+from itertools import pairwise
 from math import dist
-from typing import NamedTuple
 
 from PIL import Image, ImageColor, ImageDraw
 
+from glyph_bitmap import Mask
 
-class TechGlyph(NamedTuple):
+
+@dataclass(frozen=True)
+class TechGlyph:
     solid: Image.Image
-    outline: Image.Image
+    mask: Mask
+    stroke: str
+    font_px: int
+
+    @cached_property
+    def outline(self):
+        # Previews and reduced-motion notes often never reveal the outline.
+        # Only the active letters pay for contour tracing and supersampling.
+        paths = _contours(self.mask)
+        if not paths:
+            return self.solid
+        return _dashed_outline(self.mask, paths, self.stroke, self.font_px)
 
     def frame(self, reveal):
         if reveal <= 0:
@@ -58,8 +73,9 @@ def _contours(mask):
     available = set(points)
     while available:
         first = min(available)
-        node, previous, path = first, None, []
-        while node in available:
+        node: tuple[int, int, bool] | None = first
+        previous, path = None, []
+        while node is not None and node in available:
             available.remove(node)
             path.append(points[node])
             previous, node = node, next((step for step in neighbors[node] if step != previous), None)
@@ -71,7 +87,7 @@ def _contours(mask):
 
 def _dashes(path, pitch):
     lengths = [0.0]
-    for start, end in zip(path, path[1:]):
+    for start, end in pairwise(path):
         lengths.append(lengths[-1] + dist(start, end))
     total = lengths[-1]
     count = max(1, round(total / pitch))
@@ -124,10 +140,10 @@ def _dashed_outline(mask, paths, stroke, font_px):
 @lru_cache(maxsize=256)
 def build_glyph(mask, ink, stroke, *, font_px):
     """Build true-RGBA solid and dashed poses of identical size from a glyph mask."""
-    paths = _contours(mask)
-    if not paths:
-        return None
     size = mask.width, mask.height
+    coverage = Image.frombytes("L", size, mask.pixels)
+    if not coverage.getbbox():
+        return None
     solid = Image.new("RGBA", size, ink)
-    solid.putalpha(Image.frombytes("L", size, mask.pixels))
-    return TechGlyph(solid, _dashed_outline(mask, paths, stroke, font_px))
+    solid.putalpha(coverage)
+    return TechGlyph(solid, mask, stroke, font_px)

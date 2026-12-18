@@ -1,5 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+from runpy import run_path
+
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo,
     StringFileInfo,
@@ -10,8 +13,11 @@ from PyInstaller.utils.win32.versioninfo import (
     VSVersionInfo,
 )
 
-icon = 'assets/airnote.ico'
-version = (0, 29, 0, 0)
+project = Path(SPECPATH)
+branding = run_path(str(project / 'branding.py'))
+app_name = branding['APP_NAME']
+icon = str(project / 'assets' / branding['ICON_FILE'])
+version = (0, 30, 0, 0)
 version_label = '.'.join(map(str, version[:3]))
 metadata = VSVersionInfo(
     ffi=FixedFileInfo(
@@ -20,11 +26,11 @@ metadata = VSVersionInfo(
     ),
     kids=[
         StringFileInfo([StringTable('040904B0', [
-            StringStruct('FileDescription', 'AirNote'),
+            StringStruct('FileDescription', app_name),
             StringStruct('FileVersion', version_label),
-            StringStruct('InternalName', 'AirNote'),
-            StringStruct('OriginalFilename', 'AirNote.exe'),
-            StringStruct('ProductName', 'AirNote'),
+            StringStruct('InternalName', app_name),
+            StringStruct('OriginalFilename', f'{app_name}.exe'),
+            StringStruct('ProductName', app_name),
             StringStruct('ProductVersion', version_label),
         ])]),
         VarFileInfo([VarStruct('Translation', [1033, 1200])]),
@@ -40,7 +46,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # NotePop draws its own glyphs in memory. The viewer never opens
+    # external AVIF or WebP files, so do not unpack those codecs on launch.
+    excludes=['PIL.AvifImagePlugin', 'PIL._avif', 'PIL.WebPImagePlugin', 'PIL._webp'],
     noarchive=False,
     optimize=0,
 )
@@ -52,7 +60,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='AirNote',
+    name=app_name,
     icon=icon,
     version=metadata,
     debug=False,

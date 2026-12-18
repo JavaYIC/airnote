@@ -1,8 +1,9 @@
 """Layout regressions that only show up with wrapped or scrolled content."""
 import tkinter as tk
 import unittest
+from itertools import pairwise
 
-from overlay import HintList, WIDTH
+from overlay import WIDTH, HintList
 from themes import THEMES, get_theme
 
 
@@ -53,6 +54,19 @@ class OverlayLayoutTests(unittest.TestCase):
                 is_key = self.card.itemcget(item, "text").startswith("Ctrl +")
                 self.assertEqual(self.card.itemcget(item, "fill"),
                                  theme["accent_ink"] if is_key else theme["text"])
+
+    def test_long_plain_text_is_paged_without_losing_blank_lines_or_visible_height(self):
+        content = "\n".join(["目标\n下一步", "很长的中文文本和 English words " * 3] * 20 + [""] * 69 + ["结尾", ""])
+        self.card.render(content, plain=True)
+        items = self.card.find_withtag("body")
+        self.assertGreater(len(items), 1)
+        self.assertEqual("\n".join(self.card.itemcget(i, "text") for i in items), content)
+        measured = [self.card.bbox(item) for item in items]
+        for first, second in pairwise(measured):
+            self.assertEqual(first[3], second[1])
+        reference = self.card.create_text(16, 14, text=content, anchor="nw", font=self.card.font,
+                                          width=WIDTH - 32)
+        self.assertEqual(measured[-1][3], self.card.bbox(reference)[3])
 
 
 if __name__ == "__main__":

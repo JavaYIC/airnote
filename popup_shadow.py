@@ -1,6 +1,7 @@
-"""Soft, click-through shadows for the tray menu."""
+"""Soft, click-through shadows for the tray menu and floating editor."""
 from functools import lru_cache
-from math import exp, hypot
+
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 import win_api
 
@@ -12,33 +13,19 @@ SWP_SHOWWINDOW = 0x0040
 
 @lru_cache(maxsize=12)
 def _shadow_pixels(width, height, radius, dark):
-    """Rasterize a diffuse outer shadow with a slightly lower contact edge."""
+    """Blur a rounded silhouette at two scales, keeping its interior clear."""
     margin = SHADOW_MARGIN
-    layer_width, layer_height = width + 2 * margin, height + 2 * margin
-    pixels = bytearray(layer_width * layer_height * 4)
-    ambient, contact = (25, 39) if dark else (17, 28)
-    radius = min(radius, width / 2, height / 2)
-    center_x, center_y = margin + width / 2, margin + height / 2
-    straight_x, straight_y = width / 2 - radius, height / 2 - radius
-    columns = [
-        (abs(x + .5 - center_x) - straight_x, x * 4 + 3)
-        for x in range(layer_width)
-    ]
-    for y in range(layer_height):
-        dy = abs(y + .5 - center_y) - straight_y
-        contact_y = abs(y + .5 - center_y - 3) - straight_y
-        row = y * layer_width * 4
-        for dx, column in columns:
-            if dx <= 0 and dy <= 0:
-                continue
-            outer = hypot(max(0, dx), max(0, dy)) - radius
-            if outer <= 0:
-                continue
-            near = max(0, hypot(max(0, dx), max(0, contact_y)) - radius)
-            opacity = ambient * exp(-(outer / 9) ** 2) + contact * exp(-(near / 4) ** 2)
-            # Leave the surface itself clear, including when the menu fades in.
-            pixels[row + column] = round(opacity * min(1, outer))
-    return bytes(pixels)
+    size = (width + 2 * margin, height + 2 * margin)
+    shape = Image.new("L", size)
+    bounds = (margin, margin, margin + width - 1, margin + height - 1)
+    ImageDraw.Draw(shape).rounded_rectangle(bounds, radius, fill=255)
+    ambient, contact = (52, 68) if dark else (36, 48)
+    blur = shape.filter(ImageFilter.GaussianBlur(7)).point(lambda a: round(a * ambient / 255))
+    drop = ImageChops.offset(shape, 0, 3).filter(ImageFilter.GaussianBlur(3))
+    alpha = ImageChops.add(blur, drop.point(lambda a: round(a * contact / 255)))
+    image = Image.new("RGBA", size)
+    image.putalpha(ImageChops.subtract(alpha, shape))
+    return image.tobytes()
 
 
 class PopupShadow:
@@ -46,6 +33,7 @@ class PopupShadow:
 
     def __init__(self, menu, x, y, width, height, radius, *, dark=False):
         self.menu = menu
+        self.binding = None
         self.hwnd = win_api.user32.CreateWindowExW(
             win_api.WS_EX_LAYERED | win_api.WS_EX_NOACTIVATE | win_api.WS_EX_TOOLWINDOW
             | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
@@ -66,13 +54,25 @@ class PopupShadow:
         ):
             self.close()
             return
-        menu.bind("<Destroy>", self._on_destroy, add="+")
+        self.binding = menu.bind("<Destroy>", self._on_destroy, add="+")
+
+    def move(self, x, y):
+        """Follow a dragged editing panel without rebuilding the blurred bitmap."""
+        if self.hwnd:
+            win_api.user32.SetWindowPos(
+                self.hwnd, win_api._window_handle(self.menu), x - SHADOW_MARGIN, y - SHADOW_MARGIN,
+                0, 0, win_api.SWP_NOSIZE | win_api.SWP_NOACTIVATE,
+            )
 
     def _on_destroy(self, event):
         if event.widget is self.menu:
+            self.binding = None
             self.close()
 
     def close(self):
+        if self.binding is not None:
+            self.menu.unbind("<Destroy>", self.binding)
+            self.binding = None
         if self.hwnd:
             win_api.user32.DestroyWindow(self.hwnd)
             self.hwnd = None

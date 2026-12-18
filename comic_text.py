@@ -19,7 +19,7 @@ def draw_comic_text(canvas, x, y, *, text, font, width=None, tags=(), color=None
 
     # Keep stroke and shadow inside the requested width. Tk text bboxes add
     # one horizontal pixel on either side of the glyph layout.
-    options = dict(text=text, font=comic_font(font), anchor="nw", tags=("comic_text", *tags))
+    options = {"text": text, "font": comic_font(font), "anchor": "nw", "tags": ("comic_text", *tags)}
     if width is not None:
         options["width"] = max(1, width - stroke - depth - 2)
     x += stroke + 1

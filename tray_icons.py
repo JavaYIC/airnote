@@ -1,12 +1,12 @@
 """Small monoline glyphs for the Windows notification area menu."""
 
-from base64 import b64encode
-from functools import lru_cache
-from math import hypot
-from struct import pack
 import tkinter as tk
 import zlib
-
+from base64 import b64encode
+from functools import lru_cache
+from itertools import pairwise
+from math import hypot
+from struct import pack
 
 SIZE = 16
 STROKE_RADIUS = 0.68
@@ -40,6 +40,15 @@ _STROKES = {
         ((6, 8.4), (10, 8.4)),
         ((6, 11.1), (10, 11.1)),
     ),
+    "timer": (
+        ((6.1, 1.4), (9.9, 1.4)),
+        ((8, 1.4), (8, 3.8)),
+        ((11.8, 5.4), (13.2, 4)),
+        ((8, 3.8), (10.1, 4.2), (11.8, 5.4), (13, 7.1), (13.4, 9.2),
+         (13, 11.3), (11.8, 13), (10.1, 14.2), (8, 14.6), (5.9, 14.2),
+         (4.2, 13), (3, 11.3), (2.6, 9.2), (3, 7.1), (4.2, 5.4), (5.9, 4.2), (8, 3.8)),
+        ((8, 6.4), (8, 9.2), (10, 10.5)),
+    ),
     "app": (
         ((2, 3.1), (14, 3.1), (14, 12.9), (2, 12.9), (2, 3.1)),
         ((2, 6.3), (14, 6.3)),
@@ -71,7 +80,7 @@ def _distance(x, y, start, end):
 
 @lru_cache(maxsize=len(_STROKES))
 def _mask(name):
-    segments = [segment for stroke in _STROKES[name] for segment in zip(stroke, stroke[1:])]
+    segments = [segment for stroke in _STROKES[name] for segment in pairwise(stroke)]
     alpha = bytearray()
     for row in range(SIZE):
         for column in range(SIZE):

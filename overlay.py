@@ -2,14 +2,23 @@
 import re
 import tkinter as tk
 import tkinter.font as tkfont
+from collections.abc import Iterable
 
 from ascii_text import AsciiText
+from book_clock import book_clock
 from comic_text import draw_comic_text
+from glitch_text import GlitchText
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
-from raster_surface import RasterSurface
+from raster_surface import RasterFrame, RasterSurface
 from tech_text import TechText
 from text_effects import JellyText, WaveText, supports_glyph_effect
-from themes import FONT_BODY, FONT_FLOATING, get_theme, normalize_text_effect, resolve_font_family
+from themes import (
+    FONT_BODY,
+    FONT_FLOATING,
+    get_theme,
+    normalize_text_effect,
+    resolve_font_family,
+)
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
@@ -55,6 +64,9 @@ def rounded(canvas, x, y, right, bottom, radius, **options):
     )
 
 
+Effect = WaveText | JellyText | AsciiText | TechText | GlitchText
+
+
 class HintList(tk.Canvas):
     def __init__(self, parent, theme=None, *, transparent=False):
         self.theme = theme or get_theme(None)
@@ -62,10 +74,10 @@ class HintList(tk.Canvas):
         super().__init__(parent, bg=TEXT_KEY if transparent else self.theme["panel"], highlightthickness=0,
                          borderwidth=0, width=WIDTH, height=1, yscrollincrement=20)
         self.base_font = FONT_FLOATING if transparent else FONT_BODY
-        self.font = tkfont.Font(root=parent, font=self.base_font)
+        self.font = tkfont.Font(root=parent, family=self.base_font[0], size=self.base_font[1])
         self.key_font = self.font
         self.timer_font = tkfont.Font(root=parent, family="Consolas", size=-TIMER_CLOCK_SIZE)
-        self.timer_caption = tkfont.Font(root=parent, font=FONT_BODY)
+        self.timer_caption = tkfont.Font(root=parent, family=FONT_BODY[0], size=FONT_BODY[1])
         self.text_scale = 1.0
         self.timer_content = self.timer_layout = None
         self.gear = None
@@ -79,8 +91,9 @@ class HintList(tk.Canvas):
         self.text_color = None
         self.jelly = JellyText(self)
         self.raster = RasterSurface(self)
-        self.effect_renderers = {"wave": WaveText(self), "jelly": self.jelly,
-                                 "ascii": AsciiText(self), "tech": TechText(self)}
+        self.effect_renderers: dict[str, Effect] = {"wave": WaveText(self), "jelly": self.jelly,
+                                                    "ascii": AsciiText(self), "tech": TechText(self),
+                                                    "glitch": GlitchText(self)}
         self.animate_effect = True
         self.bind("<MouseWheel>", self._scroll)
         self.bind("<Map>", lambda _event: self.resume_effect())
@@ -93,6 +106,9 @@ class HintList(tk.Canvas):
         self.update_gear_at(None, None)
 
     def resume_effect(self):
+        if self.timer_content is not None:
+            self.raster.present()
+            return
         renderer = self.effect_renderers.get(self.text_effect)
         if renderer:
             renderer.resume()
@@ -126,11 +142,16 @@ class HintList(tk.Canvas):
             self.fitted_width = width
             self.configure(width=width)
 
-    def set_gear(self, command):
+    def set_gear(self, command, on_drop):
         if self.gear is None:
-            self.gear = HoverGear(self, command)
+            self.gear = HoverGear(self, command, on_drop)
         else:
             self.gear.command = command
+            self.gear.on_drop = on_drop
+
+    @property
+    def dragging_gear(self):
+        return self.gear is not None and self.gear.drag_origin is not None
 
     def update_gear_at(self, x, y):
         gear = self.gear
@@ -138,12 +159,14 @@ class HintList(tk.Canvas):
             return
         near = False
         if x is not None and y is not None and self.winfo_ismapped():
-            if gear.click_pending():
+            if gear.handle_input():
                 return
             left, top = self.winfo_rootx(), self.winfo_rooty()
             near = (left - GEAR_NEARBY <= x < left + self.winfo_width() + GEAR_NEARBY and
                     top - GEAR_NEARBY <= y < top + self.winfo_height() + GEAR_NEARBY)
         placed = bool(gear.winfo_manager())
+        if near != placed and self.timer_content is not None:
+            self.itemconfigure("book_hint", state="normal" if near else "hidden")
         if near:
             if not placed:
                 gear.place(relx=1, x=-GEAR_MARGIN, y=GEAR_MARGIN, anchor="ne")
@@ -151,7 +174,7 @@ class HintList(tk.Canvas):
         elif placed and not near:
             gear.hide()
 
-    def set_scale(self, scale):
+    def set_scale(self, scale, *, reflow=True):
         """Reflow the current read view at a different font scale."""
         scale = max(0.7, min(2.0, float(scale)))
         if scale == self.text_scale:
@@ -159,18 +182,21 @@ class HintList(tk.Canvas):
         self.text_scale = scale
         self.font.configure(size=round(self.base_font[1] * scale))
         self.timer_caption.configure(size=round(FONT_BODY[1] * scale))
-        return self._reflow()
+        if reflow:
+            return self._reflow()
 
-    def set_font_family(self, family):
+    def set_font_family(self, family, *, reflow=True):
         """Apply the font to note text and timer captions, then remeasure the view."""
         family = resolve_font_family(self, family)
         if family == self.font.cget("family"):
             return min(self.content_height, self.max_height)
         self.font.configure(family=family)
         self.timer_caption.configure(family=family)
-        return self._reflow()
+        self.timer_layout = None
+        if reflow:
+            return self._reflow()
 
-    def set_text_effect(self, effect, *, animate=True):
+    def set_text_effect(self, effect, *, animate=True, reflow=True):
         """Apply the selected glyph effect without changing the authored text."""
         effect = normalize_text_effect(effect)
         if effect == self.text_effect and animate == self.animate_effect:
@@ -180,16 +206,24 @@ class HintList(tk.Canvas):
         renderer = self.effect_renderers.get(effect)
         if renderer:
             renderer.animated = animate
-        return self._reflow()
+        if reflow:
+            return self._reflow()
 
-    def set_text_color(self, color):
+    def set_text_color(self, color, *, reflow=True):
         """Set a note's #RRGGBB color, or use None for the style's default."""
         if color == self.text_color:
             return min(self.content_height, self.max_height)
         self.text_color = color
         if self.timer_content is not None:
             return min(self.content_height, self.max_height)
-        return self._reflow()
+        if reflow:
+            return self._reflow()
+
+    def prepare_text(self, family, color, effect, *, animate):
+        """Stage all visual properties before a single render of the new text."""
+        self.set_font_family(family, reflow=False)
+        self.set_text_color(color, reflow=False)
+        self.set_text_effect(effect, animate=animate, reflow=False)
 
     def _reflow(self):
         scroll = self.yview()[0]
@@ -218,9 +252,19 @@ class HintList(tk.Canvas):
             item = draw_comic_text(self, x, y, text=text, font=font, width=width, color=color)
             return self.bbox(item)[3]
         tags = (role, "note_ink") if role in ("body", "key") else (role,)
-        item = self.create_text(x, y, text=text, anchor="nw", width=width,
-                                fill=color or self.theme[INK_ROLES[role]], font=font, tags=tags)
-        return self.bbox(item)[3]
+        # Tk repaints every line of an intersecting canvas item. Page long
+        # documents at authored newlines so scrolling only paints nearby rows.
+        pages: Iterable[str]
+        if text.count("\n") >= 32:
+            lines = text.split("\n")
+            pages = ("\n".join(lines[start:start + 32]) for start in range(0, len(lines), 32))
+        else:
+            pages = (text,)
+        for page in pages:
+            item = self.create_text(x, y, text=page, anchor="nw", width=width,
+                                    fill=color or self.theme[INK_ROLES[role]], font=font, tags=tags)
+            y = self.bbox(item)[3]
+        return y
 
     def render(self, text, *, plain=False):
         self.text = text
@@ -246,21 +290,21 @@ class HintList(tk.Canvas):
         blocks = groups(text)
         if not blocks:
             blocks = [["暂无内容，点击编辑添加提示。"]]
-        pairs = [columns(line) for block in blocks for line in block]
+        rows = [[columns(line) for line in block] for block in blocks]
         # All groups share key-column alignment. Long key names wrap instead of
         # shrinking text or stealing the description's available width.
-        measured = [self.key_font.measure(key) for key, _ in pairs if key]
+        measured = [self.key_font.measure(key) for block in rows for key, _ in block if key]
         key_width = max(68, min(124, width // 3, max(measured, default=76)))
         gap = 16
         description_x = left + key_width + gap
         y = 2 if self.transparent else 7
-        for index, block in enumerate(blocks):
+        line_height = self.font.metrics("linespace")
+        for index, block in enumerate(rows):
             if index:
                 y += 14
-            for line in block:
-                key, description = columns(line)
+            for key, description in block:
                 top = y if self.transparent else y + 7
-                row_bottom = top + self.font.metrics("linespace")
+                row_bottom = top + line_height
                 if key:
                     bottom = self._draw_note_text(left, top, key, key_width, self.key_font, "key", effect)
                     row_bottom = max(row_bottom, bottom)
@@ -272,9 +316,17 @@ class HintList(tk.Canvas):
                 y = max(y + 32, row_bottom + (4 if self.transparent else 7))
         return self.fit(max(min_height, y + padding))
 
-    def render_timer(self, label, clock, hint=""):
+    def render_timer(self, label, clock, hint="", book_phase=None, paused=False):
         """Render a stable, transparent timer with a separate tabular clock."""
-        self.timer_content = (label, clock, hint)
+        self.timer_content = (label, clock, hint, book_phase, paused)
+        if book_phase:
+            try:
+                frame = book_clock(clock, book_phase, dark=self.theme["mode"] == "dark",
+                                   scale=self.text_scale, paused=paused)
+            except OSError:
+                pass  # If the Windows glyph surface is unavailable, keep the classic clock usable.
+            else:
+                return self._render_book(frame, hint)
         layout = (label, hint, len(clock), self.text_scale, self.layout_width, self.max_height)
         if self.timer_layout == layout:
             self.itemconfigure("clock", text=clock)
@@ -303,7 +355,31 @@ class HintList(tk.Canvas):
             y = self.bbox(item)[3]
         return self.fit(y + padding)
 
-    def fit(self, total):
+    def _render_book(self, frame, hint):
+        # Leave the gear next to the raised seconds even for a 24-hour timer.
+        available = max(1, self.content_right(4))
+        if frame.width > available:
+            frame.thumbnail((available, frame.height))
+        layout = ("book", frame.size, self.text_scale, self.layout_width, self.max_height)
+        if self.timer_layout == layout:
+            self.itemconfigure("book_hint", text=hint)
+            self.raster.present([RasterFrame(0, 0, frame)])
+            return min(self.content_height, self.max_height)
+
+        self.timer_layout = layout
+        self.clear_effects()
+        self.delete("all")
+        # Measure once before hiding the hover hint so the clock never moves on hover.
+        size = max(10, min(16, round(11 * self.text_scale)))
+        item = self.create_text(4, frame.height + 1, text=hint, anchor="nw", font=(FONT_BODY[0], -size),
+                                fill=self.theme["muted"], tags=("muted", "book_hint"))
+        height = self.bbox(item)[3] + 3
+        if self.gear is None or not self.gear.winfo_manager():
+            self.itemconfigure(item, state="hidden")
+        self.raster.present([RasterFrame(0, 0, frame)])
+        return self.fit(height, ink_width=frame.width - round(4 * self.text_scale))
+
+    def fit(self, total, *, ink_width=None):
         if self.gear is not None:
             total = max(total, GEAR_SIZE + 2 * GEAR_MARGIN)
         self.content_height = total
@@ -312,9 +388,11 @@ class HintList(tk.Canvas):
         if self.transparent:
             # Wrap at the layout cap, then remove unused space after the
             # widest drawn line. A child gear does not contribute to this box.
-            bounds = self.bbox("all")
+            if ink_width is None:
+                bounds = self.bbox("all")
+                ink_width = bounds[2] if bounds else 0
             minimum = GEAR_SIZE + 2 * GEAR_MARGIN if self.gear is not None else 1
-            width = bounds[2] + self.right_padding(4) if bounds else minimum
+            width = ink_width + self.right_padding(4) if ink_width else minimum
             self.fitted_width = min(self.layout_width, max(minimum, width))
         self.configure(width=self.fitted_width, height=visible,
                        scrollregion=(0, 0, self.fitted_width, total))

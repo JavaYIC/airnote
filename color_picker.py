@@ -1,13 +1,13 @@
 """The anchored palette for in-place note editing."""
-from time import monotonic
 import tkinter as tk
+from time import monotonic
 
 import win_api
 from model import normalize_text_color
-from overlay import GAP as CORNER_KEY, rounded
-from popup_shadow import PopupShadow, SHADOW_MARGIN
+from overlay import GAP as CORNER_KEY
+from overlay import rounded
+from popup_shadow import SHADOW_MARGIN, PopupShadow
 from themes import FONT_SMALL, POPUP_MS, RADIUS_POPUP
-
 
 PRESET_COLORS = (
     "#f5f5f5", "#cbd5e1", "#64748b", "#171717", "#fb7185", "#f97316",
@@ -73,7 +73,8 @@ class ColorPicker(tk.Toplevel):
         self._hex_trace = self.hex_value.trace_add("write", self.update_hex)
         self.update_hex()
         self.bind("<Escape>", lambda _event: self.dismiss())
-        self.bind("<FocusOut>", self.check_focus)
+        self.protocol("WM_DELETE_WINDOW", self.dismiss)
+        self.entry.bind("<Down>", lambda _: self.focus_swatch(0))
         self.show_at(anchor)
 
     def add_swatch(self, color, x, y):
@@ -90,7 +91,7 @@ class ColorPicker(tk.Toplevel):
             ring_color = theme["surface"]
             if pressed or color == self.selected:
                 ring_color = theme["accent_ink"]
-            elif hovered or swatch.focus_displayof() is swatch:
+            elif hovered or str(swatch.tk.call("focus", "-displayof", swatch)) == str(swatch):
                 ring_color = theme["focus"]
             swatch.itemconfigure(ring, outline=ring_color)
 
@@ -120,9 +121,22 @@ class ColorPicker(tk.Toplevel):
         swatch.bind("<ButtonRelease-1>", release)
         swatch.bind("<Return>", activate)
         swatch.bind("<space>", activate)
-        swatch.bind("<FocusIn>", lambda _event: paint())
-        swatch.bind("<FocusOut>", lambda _event: paint())
+        def focus(_event):
+            paint()
+            self.hover(swatch, color)
+
+        swatch.bind("<FocusIn>", focus)
+        swatch.bind("<FocusOut>", leave)
+        index = PRESET_COLORS.index(color)
+        swatch.bind("<Left>", lambda _: self.focus_swatch(index - 1))
+        swatch.bind("<Right>", lambda _: self.focus_swatch(index + 1))
+        swatch.bind("<Up>", lambda _: self.focus_swatch(index - 6))
+        swatch.bind("<Down>", lambda _: self.focus_swatch(index + 6))
         paint()
+
+    def focus_swatch(self, index):
+        self.swatches[PRESET_COLORS[index % len(PRESET_COLORS)]].focus_set()
+        return "break"
 
     def add_button(self, label, action, *, primary=False):
         theme = self.theme
@@ -146,6 +160,7 @@ class ColorPicker(tk.Toplevel):
 
     def hover(self, widget, color):
         self._hovered = widget
+        self.canvas.itemconfigure(self.feedback, text=color or "默认配色", fill=self.theme["text"])
         self.set_preview(color)
 
     def leave(self, widget):
@@ -157,7 +172,7 @@ class ColorPicker(tk.Toplevel):
         self._hover_job = None
         if self._hovered is widget:
             self._hovered = None
-            self.set_preview(normalize_text_color(self.hex_value.get()) or self.selected)
+            self.update_hex()
 
     def set_preview(self, color):
         if color == self.selected:
@@ -200,8 +215,7 @@ class ColorPicker(tk.Toplevel):
 
     def close_unfocused(self):
         self._focus_job = None
-        focused = self.focus_displayof()
-        if focused is None or focused.winfo_toplevel() is not self:
+        if not win_api.popup_has_focus(self):
             self.close(restore_focus=False)
 
     def dismiss(self):
@@ -210,11 +224,7 @@ class ColorPicker(tk.Toplevel):
 
     def show_at(self, anchor):
         toolbar = anchor.winfo_toplevel()
-        x, y = win_api.window_position(toolbar)
-        # Tk can retain stale screen coordinates after native placement. Its
-        # child offsets stay relative to the toolbar even on a scaled monitor.
-        anchor_x = x + anchor.winfo_rootx() - toolbar.winfo_rootx()
-        anchor_y = y + anchor.winfo_rooty() - toolbar.winfo_rooty()
+        anchor_x, anchor_y = win_api.anchor_position(anchor)
         below = anchor_y + anchor.winfo_height() + 6
         left, top, right, bottom = win_api.work_area(toolbar)
         margin = SHADOW_MARGIN
@@ -224,15 +234,9 @@ class ColorPicker(tk.Toplevel):
         animate = win_api.animations_enabled()
         if animate:
             self.attributes("-alpha", .72)
-        self.update_idletasks()
-        win_api.place_window(self, x, y)
-        self.deiconify()
-        self.update_idletasks()
-        win_api.place_window(self, x, y)
-        win_api.make_overlay(self, activate=True)
+        win_api.show_popup(self, x, y, self.entry, self.check_focus)
         self.shadow = PopupShadow(self, x, y, self.WIDTH, self.HEIGHT, RADIUS_POPUP,
                                   dark=self.theme["mode"] == "dark")
-        self.entry.focus_force()
         self.entry.selection_range(0, tk.END)
         if animate:
             self.animate_in(monotonic())

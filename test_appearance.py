@@ -1,12 +1,12 @@
 """Appearance integration checks against isolated config and real Tk widgets."""
-from contextlib import ExitStack
 import json
-from pathlib import Path
 import tempfile
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import ttk
 import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from tkinter import ttk
 from unittest.mock import patch
 
 import app
@@ -60,6 +60,7 @@ class AppearanceTests(unittest.TestCase):
     def start(self):
         self.hint = app.DeskHint(self.root)
         self.hint.open_settings()
+        assert self.hint.settings is not None
         self.window = self.hint.settings
         self.root.update()
 
@@ -150,16 +151,50 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(self.window.theme, get_theme(DEFAULT_THEME))
 
     def test_text_roles_have_readable_contrast_in_all_skins(self):
-        # These are actual text/surface pairings in the app, not the unused
-        # solid accent roles. Window alpha is opaque for this color check.
+        # Only opaque controls have a known background.
         pairs = (("text", "panel"), ("muted", "toolbar"),
                  ("accent_ink", "panel"), ("selection_text", "selected"),
-                 ("text", "control"), ("text", "hover"))
+                 ("text", "control"), ("text", "hover"), ("text", "chip"),
+                 ("accent_ink", "chip"), ("accent_ink", "pressed"), ("muted", "hover"),
+                 ("accent_text", "accent"), ("accent_text", "accent_hover"))
         for theme_id in THEMES:
             theme = get_theme(theme_id)
             for foreground, background in pairs:
                 with self.subTest(theme=theme_id, pair=(foreground, background)):
                     self.assertGreaterEqual(contrast(theme[foreground], theme[background]), 4.5)
+            panel = settings_palette(theme)
+            for fg, bg in (("text", "selected"), ("muted", "sidebar"), ("primary_ink", "primary"),
+                           ("primary_ink", "primary_hover"), ("primary_ink", "primary_pressed"),
+                           ("success", "bg"), ("danger", "bg")):
+                with self.subTest(theme=theme_id, pair=(fg, bg)):
+                    self.assertGreaterEqual(contrast(panel[fg], panel[bg]), 4.5)
+            for tokens in (theme, panel):
+                for bg in ("input", "panel", "selected"):
+                    with self.subTest(theme=theme_id, focus=bg):
+                        self.assertGreaterEqual(contrast(tokens["focus"], tokens[bg]), 3)
+
+    def test_appearance_radio_keyboard_and_failed_write_restore_selection(self):
+        self.start()
+        w = self.window
+        w.notebook.select(w.appearance_page)
+        self.root.update()
+        paper = w.skin_cards["paper"]
+        paper.focus_force()
+        self.root.update()
+        paper.event_generate("<Return>")
+        self.root.update()
+        self.assertTrue(paper.instate(["selected"]))
+        self.assertEqual(load_config(self.path)["theme"], "paper")
+        paper.event_generate("<Right>")
+        self.root.update()
+        slate = w.skin_cards["slate"]
+        self.assertIs(w.focus_get(), slate)
+        with patch("app.save_config", side_effect=PermissionError("只读")), patch("app.messagebox.showerror"):
+            slate.event_generate("<space>")
+            self.root.update()
+            self.assertTrue(paper.instate(["selected"]))
+            self.assertTrue(slate.instate(["!selected"]))
+            self.assertEqual(load_config(self.path)["theme"], "paper")
 
     def test_minimum_settings_size_keeps_actions_visible_and_fonts_readable(self):
         self.start()
@@ -170,6 +205,9 @@ class AppearanceTests(unittest.TestCase):
         for page in (self.window.bindings_page, self.window.appearance_page):
             self.window.notebook.select(page)
             self.root.update()
+            if page == self.window.appearance_page:
+                self.assertEqual(self.window.scale.winfo_height(), self.window.scale.winfo_reqheight())
+                self.assertTrue(self.window.scale.winfo_ismapped())
             buttons = [w for w in descendants(self.window)
                        if isinstance(w, ttk.Button) and w.winfo_ismapped()]
             self.assertTrue({"保存", "关闭"}.issubset({w.cget("text") for w in buttons}))

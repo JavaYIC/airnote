@@ -2,7 +2,8 @@
 import tkinter as tk
 
 import win_api
-from overlay import GAP as CORNER_KEY, rounded
+from overlay import GAP as CORNER_KEY
+from overlay import rounded
 from themes import FONT_SMALL, RADIUS_PANEL, SPACE, get_theme
 
 
@@ -45,6 +46,8 @@ class InlineTools(tk.Toplevel):
             return "break"
 
         self.done = self.add_button("完成", x=185, width=39, command=complete)
+        self.feedback = tk.Label(self.canvas, bd=0, padx=0, font=FONT_SMALL)
+        self.feedback_job = None
         self.bind("<Button-3>", complete)
         self.bind("<Control-MouseWheel>", zoom)
         self.apply_theme(get_theme())
@@ -69,12 +72,29 @@ class InlineTools(tk.Toplevel):
 
     def apply_theme(self, theme):
         self.theme = theme
+        self.feedback.configure(bg=theme["surface"], fg=theme["text"])
         self.canvas.itemconfigure(self.body, fill=theme["surface"], outline=theme["border"])
         self.canvas.itemconfigure(self.separator, fill=theme["border"])
         self.grip.configure(bg=theme["surface"])
         self.grip.itemconfigure("dots", fill=theme["muted"])
         for button in (*self.buttons.values(), self.done):
             self.paint_button(button)
+
+    def notify(self, text):
+        if self.feedback_job is not None:
+            self.after_cancel(self.feedback_job)
+        self.feedback.configure(text=text)
+        self.feedback.place(x=30, y=6, width=152, height=28)
+        self.feedback_job = self.after(1800, self._dismiss)
+
+    def _dismiss(self):
+        self.feedback_job = None
+        self.feedback.place_forget()
+
+    def destroy(self):
+        if self.feedback_job is not None:
+            self.after_cancel(self.feedback_job)
+        super().destroy()
 
     def follow(self, x, y, width, height):
         """Anchor to the note on its display, clear of the text when possible."""

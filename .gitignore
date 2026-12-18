@@ -2,8 +2,11 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 build/
 dist/
 release/
 config.json
 config.tmp
+.config.json.*.tmp

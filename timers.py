@@ -2,6 +2,8 @@
 from math import ceil
 from time import monotonic
 
+MAX_TIMER_SECONDS = 86400
+MAX_FOCUS_ROUNDS = 99
 
 DEFAULT_TIMER_SETTINGS = {
     "countdown_seconds": 300,
@@ -10,6 +12,51 @@ DEFAULT_TIMER_SETTINGS = {
     "long_break_seconds": 900,
     "long_break_every": 4,
 }
+POMODORO_OPTIONS = {"auto_start_break": True, "long_break_enabled": False}
+
+
+def timer_preferences(saved):
+    """New clocks use a focus/rest pair. Preserve the schedule of older clocks."""
+    values = DEFAULT_TIMER_SETTINGS.copy()
+    if not (values.keys() - {"countdown_seconds"}).intersection(saved):
+        values.update(POMODORO_OPTIONS)
+    values.update(saved)
+    return values
+
+
+class TimerInputError(ValueError):
+    """The field to focus and the correction to show in the timer editor."""
+
+    def __init__(self, field: str, message: str):
+        super().__init__(message)
+        self.field = field
+
+
+def parse_timer_fields(kind: str, fields: dict[str, str], *, long_break_enabled=True) -> dict[str, int]:
+    def number(key: str, label: str, minimum: int, maximum: int) -> int:
+        raw = fields[key].strip()
+        if not raw.isdecimal() or len(raw) > 8:
+            raise TimerInputError(key, f"请为{label}填写整数")
+        value = int(raw)
+        if not minimum <= value <= maximum:
+            raise TimerInputError(key, f"{label}范围为 {minimum}–{maximum}")
+        return value
+
+    if kind == "countdown":
+        minutes = number("minutes", "分钟", 0, MAX_TIMER_SECONDS // 60)
+        seconds = number("seconds", "秒数", 0, 59)
+        total = minutes * 60 + seconds
+        if not 1 <= total <= MAX_TIMER_SECONDS:
+            raise TimerInputError("seconds", "倒计时至少 1 秒，最多 24 小时")
+        return {"countdown_seconds": total}
+    if kind != "pomodoro":
+        raise ValueError("未知计时类型")
+    values = {key: 60 * number(key, label, 1, MAX_TIMER_SECONDS // 60)
+              for key, label in (("focus_seconds", "专注分钟数"), ("short_break_seconds", "休息分钟数"))}
+    if long_break_enabled:
+        values["long_break_seconds"] = 60 * number("long_break_seconds", "长休分钟数", 1, MAX_TIMER_SECONDS // 60)
+        values["long_break_every"] = number("long_break_every", "长休间隔轮数", 1, MAX_FOCUS_ROUNDS)
+    return values
 
 
 def format_time(seconds):
@@ -22,6 +69,10 @@ def format_time(seconds):
 class Timer:
     """Track a timer independently of how often its display is refreshed."""
 
+    _deadline: float | None
+    _remaining: float
+    _active: bool
+
     def __init__(self, kind, settings=None, *, clock=monotonic):
         if kind not in ("countdown", "pomodoro"):
             raise ValueError(f"Unknown timer kind: {kind}")
@@ -29,6 +80,9 @@ class Timer:
         self.kind = kind
         self.phase = "countdown" if kind == "countdown" else "focus"
         self.completed_focus = 0
+        # A legacy clock waited between phases and took a long break every N rounds.
+        self.auto_start_break = False
+        self.long_break_enabled = True
         self._clock = clock
         self._settings = DEFAULT_TIMER_SETTINGS.copy()
         self.reset()
@@ -40,11 +94,16 @@ class Timer:
         return self._deadline is not None
 
     @property
+    def started(self):
+        """Includes a paused phase with progress to preserve."""
+        return self._active
+
+    @property
     def seconds_left(self):
         return ceil(self._time_left())
 
     def _time_left(self):
-        if self.running:
+        if self._deadline is not None:
             return max(0, self._deadline - self._clock())
         return self._remaining
 
@@ -86,13 +145,24 @@ class Timer:
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
             updated[name] = value
+        auto_start = settings.get("auto_start_break", self.auto_start_break)
+        long_break = settings.get("long_break_enabled", self.long_break_enabled)
+        if type(auto_start) is not bool or type(long_break) is not bool:
+            raise ValueError("Pomodoro options must be booleans")
         self._settings = updated
+        self.auto_start_break = auto_start
+        self.long_break_enabled = long_break
         if not self._active and self._remaining == previous_duration:
             self._remaining = self._duration()
 
     def tick(self):
-        """Return the completed phase once and leave the next phase ready to start."""
-        if not self._active or self._time_left() > 0:
+        """Signal completion once. Only breaks can start automatically."""
+        if not self._active:
+            return None
+        deadline = self._deadline
+        now = self._clock() if deadline is not None else 0
+        remaining = deadline - now if deadline is not None else self._remaining
+        if remaining > 0:
             return None
 
         completed = self.phase
@@ -105,7 +175,16 @@ class Timer:
         if completed == "focus":
             self.completed_focus += 1
             every = self._settings["long_break_every"]
-            self.phase = "short_break" if self.completed_focus % every else "long_break"
+            take_long_break = self.long_break_enabled and self.completed_focus % every == 0
+            self.phase = "long_break" if take_long_break else "short_break"
+            if self.auto_start_break and deadline is not None:
+                # Anchor rest to the actual focus deadline, even after delayed
+                # UI ticks. Waking after both phases must not invent more work.
+                self._remaining = self._duration()
+                self._deadline = deadline + self._remaining
+                if now < self._deadline:
+                    return completed
+                self.phase = "focus"
         else:
             self.phase = "focus"
         self.reset()

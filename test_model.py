@@ -1,13 +1,103 @@
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from model import (DEFAULT_TEXT, LEGACY_FALLBACKS, initial_config, load_config, new_text_block,
-                   resolve, save_config)
+from model import (
+    DEFAULT_TEXT,
+    LEGACY_FALLBACKS,
+    binding_key,
+    initial_config,
+    load_config,
+    new_text_block,
+    read_config,
+    resolve,
+    save_config,
+)
 
 
 class ConfigTests(unittest.TestCase):
+    def test_pomodoro_options_roundtrip_without_accepting_numeric_or_string_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            data = initial_config()
+            data["timers"].update(auto_start_break=False, long_break_enabled=True)
+            save_config(path, data)
+            self.assertEqual(load_config(path), data)
+            for field, invalid in (("auto_start_break", "false"), ("long_break_enabled", 1)):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    save_config(path, {**data, "timers": {**data["timers"], field: invalid}})
+                self.assertEqual(load_config(path), data)
+
+    def test_failed_replacement_and_stale_writes_leave_original_and_no_drafts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            data, missing = read_config(path)
+            self.assertIsNone(missing)
+            revision = save_config(path, data, expected_revision=missing)
+            self.assertEqual(revision, read_config(path)[1])
+            original = path.read_bytes()
+            for action in ("os.fsync", "os.replace"):
+                with self.subTest(action=action), patch(f"model.{action}", side_effect=OSError("写入失败")):
+                    with self.assertRaises(OSError):
+                        save_config(path, {**data, "fallback": "编辑中的内容"}, expected_revision=revision)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(list(path.parent.iterdir()), [path])
+            save_config(path, {**data, "fallback": "别处的更改"})
+            for stale in (missing, revision):
+                with self.assertRaisesRegex(ValueError, "其他地方"):
+                    save_config(path, data, expected_revision=stale)
+                self.assertEqual(load_config(path)["fallback"], "别处的更改")
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_invalid_unicode_types_and_duplicate_fields_never_reach_tk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            for changes in ({"fallback": "\ud800"}, {"profiles": {"": {"text": "", "name": "空键"}}},
+                            {"opacity": True}, {"version": True}, {"position": [2**32, 0]},
+                            {"text_blocks": {"key": {"text": "a\0b"}}}):
+                raw = json.dumps({**initial_config(), **changes}).encode("utf-8")
+                path.write_bytes(raw)
+                with self.subTest(keys=list(changes)), self.assertRaises(ValueError):
+                    load_config(path)
+                self.assertEqual(path.read_bytes(), raw)
+            path.write_bytes(b'{"version":1,"fallback":"A","fallback":"B","profiles":{}}')
+            with self.assertRaisesRegex(ValueError, "重复"):
+                load_config(path)
+            path.write_text(json.dumps(initial_config()), encoding="utf-8-sig")
+            self.assertEqual(load_config(path), initial_config())
+
+    def test_binding_only_accepts_process_or_absolute_windows_paths(self):
+        self.assertEqual(binding_key(' "C:/Anki/Anki.EXE" '), r"c:\anki\anki.exe")
+        self.assertEqual(binding_key("Editor.Exe"), "editor.exe")
+        self.assertEqual(binding_key(r"\\server\Apps\笔记.EXE"), r"\\server\apps\笔记.exe")
+        for raw in (" ", ".exe", "a.bat", "*.exe", "bad\n.exe", "C:foo.exe", "foo/bar.exe",
+                    "tool.exe /arg", r"C:\foo\.exe", "foo.exe:bar.exe", r"1:\demo.exe",
+                    r"\\.\Share\demo.exe", '"unclosed.exe', 'extra.exe"'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                binding_key(raw)
+
+    def test_legacy_case_preserves_original_binding_and_path_priority(self):
+        data = {**initial_config(), "profiles": {"Note.EXE": {"name": "全局", "text": "A"},
+                                               "C:/Apps/Note.exe": {"name": "限定路径", "text": "B"}}}
+        self.assertEqual(resolve(data, "note.exe")[1], "A")
+        self.assertEqual(resolve(data, "note.exe", r"c:\apps\note.exe")[1], "B")
+        self.assertEqual(list(data["profiles"]), ["Note.EXE", "C:/Apps/Note.exe"])
+
+    def test_identical_snapshot_avoids_a_second_write_and_errors_locate_bad_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            revision = save_config(path, initial_config())
+            with patch("model.os.replace") as replace:
+                self.assertEqual(save_config(path, initial_config(), expected_revision=revision), revision)
+                replace.assert_not_called()
+            for raw, message in ((b'{\n"abc": ]}', "第 2 行"), (b"\xff", "UTF-8")):
+                path.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError, message):
+                    read_config(path)
+                self.assertEqual(path.read_bytes(), raw)
+
     def test_only_exact_shipped_copy_is_migrated(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"

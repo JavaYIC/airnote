@@ -1,9 +1,9 @@
 """A solid wordmark with a single drafting outline that follows the pointer."""
 
+import tkinter.font as tkfont
 from dataclasses import dataclass
 from functools import lru_cache
 from math import cos, exp, hypot, tau
-import tkinter.font as tkfont
 from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont
@@ -12,7 +12,6 @@ from glyph_bitmap import text_mask
 from raster_surface import RasterFrame
 from tech_raster import TechGlyph, build_glyph
 from text_effects import _wrapped_rows, supports_glyph_effect
-
 
 FRAME_MS = 24
 SCAN_SECONDS = 14
@@ -132,7 +131,8 @@ class TechText:
         padding = self.padding
         for row in _wrapped_rows(text, max(1, width - 2 * padding), self.advance):
             left = x + padding
-            run, run_start = [], left
+            run: list[str] = []
+            run_start = left
             for label, advance in row:
                 eligible = not label.isspace() and len(self.glyphs) < MAX_GLYPHS
                 art = self._art(label, ink, stroke) if eligible else None

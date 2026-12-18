@@ -1,15 +1,16 @@
 """Present raster text through a non-activating Windows surface."""
 
 import ctypes
+from collections import deque
+from collections.abc import Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
 from functools import lru_cache
-import tkinter as tk
 
 from PIL import Image, ImageTk
 
 import win_api
-
+from branding import APP_NAME
 
 WM_MOUSEACTIVATE = 0x0021
 WM_LBUTTONDOWN = 0x0201
@@ -48,17 +49,52 @@ def _opacity_table(opacity):
     return [round(value * opacity) for value in range(256)] * 4
 
 
+class _RasterInput:
+    """One Tk timer per interpreter, only while native surfaces are visible."""
+
+    def __init__(self, root):
+        self.root = root
+        self.layers = set()
+        self.job = None
+
+    def add(self, layer):
+        self.layers.add(layer)
+        if self.job is None:
+            self.job = self.root.after(20, self.poll)
+
+    def remove(self, layer):
+        self.layers.discard(layer)
+        if not self.layers and self.job is not None:
+            self.root.after_cancel(self.job)
+            self.job = None
+
+    def poll(self):
+        self.job = None
+        try:
+            for layer in tuple(self.layers):
+                if layer.pending:
+                    layer.dispatch_events()
+        finally:
+            if self.layers and self.job is None:
+                self.job = self.root.after(20, self.poll)
+
+
 class RasterLayer:
     """Keep the glyphs and their input above the Tk owner without a color key."""
 
     def __init__(self, canvas):
         self.canvas = canvas
-        self.name = f"AirNote.RasterLayer.{id(self)}"
+        self.name = f"{APP_NAME}.RasterLayer.{id(self)}"
         self.instance = win_api.kernel32.GetModuleHandleW(None)
         self.callback = win_api.WNDPROC(self.handle_message)
         self.registered = False
         self.hwnd = None
         self.visible = False
+        self.pending: deque[tuple[str, dict[str, int]]] = deque()
+        root = canvas.nametowidget(".")
+        if not hasattr(root, "_notepop_raster_input"):
+            root._notepop_raster_input = _RasterInput(root)
+        self.input = root._notepop_raster_input
 
     def _open(self):
         window_class = win_api.WindowClass(
@@ -92,16 +128,17 @@ class RasterLayer:
         if not self.visible:
             user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
             self.visible = True
+            self.input.add(self)
         return True
 
     def handle_message(self, hwnd, message, wparam, lparam):
+        # Windows can dispatch this procedure while Tcl is waiting for events.
+        # Even winfo_* or after() here would re-enter _tkinter and can abort
+        # the interpreter. Only touch native state and the Python queue.
         if message == WM_MOUSEACTIVATE:
             return MA_NOACTIVATE
         if self.visible and message == WM_CAPTURECHANGED:
-            try:
-                self.canvas.event_generate("<<RasterCaptureLost>>", when="tail")
-            except tk.TclError:
-                pass
+            self.pending.append(("<<RasterCaptureLost>>", {}))
         if self.visible and message in MOUSE_EVENTS:
             if message == WM_LBUTTONDOWN:
                 user32.SetCapture(hwnd)
@@ -129,15 +166,16 @@ class RasterLayer:
             state |= 0x100
         elif message == WM_RBUTTONUP:
             state |= 0x400
-        try:
-            # Defer bindings until the native procedure returns to Tk's loop.
-            self.canvas.event_generate(
-                MOUSE_EVENTS[message], x=point.x - self.canvas.winfo_rootx(),
-                y=point.y - self.canvas.winfo_rooty(), rootx=point.x, rooty=point.y,
-                state=state, when="tail", **options,
-            )
-        except tk.TclError:
-            pass  # The owner may already be closing.
+        options.update(rootx=point.x, rooty=point.y, state=state)
+        self.pending.append((MOUSE_EVENTS[message], options))
+
+    def dispatch_events(self):
+        while self.pending:
+            sequence, options = self.pending.popleft()
+            if "rootx" in options:
+                options["x"] = options["rootx"] - self.canvas.winfo_rootx()
+                options["y"] = options["rooty"] - self.canvas.winfo_rooty()
+            self.canvas.event_generate(sequence, when="tail", **options)
 
     def _release_capture(self):
         if self.hwnd and user32.GetCapture() == self.hwnd:
@@ -148,6 +186,8 @@ class RasterLayer:
         if self.visible:
             user32.ShowWindow(self.hwnd, SW_HIDE)
             self.visible = False
+            self.input.remove(self)
+        self.pending.clear()
 
     def close(self):
         self.hide()
@@ -173,7 +213,7 @@ class RasterSurface:
         self.canvas = canvas
         self.owner = canvas.winfo_toplevel()
         self.layer = RasterLayer(canvas)
-        self.frames = ()
+        self.frames: Sequence[RasterFrame] = ()
         self.job = None
         self.fallback_item = self.fallback_photo = None
         self.owner_binding = self.owner.bind("<Configure>", self._owner_moved, add="+")

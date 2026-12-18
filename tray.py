@@ -3,8 +3,16 @@ import ctypes
 from ctypes import wintypes
 from time import monotonic
 
-from win_api import WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WindowClass, kernel32, user32
-
+from branding import APP_NAME
+from win_api import (
+    WNDPROC,
+    WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+    WS_POPUP,
+    WindowClass,
+    kernel32,
+    user32,
+)
 
 WM_CONTEXTMENU = 0x007B
 WM_LBUTTONUP = 0x0202
@@ -62,7 +70,7 @@ shell32.Shell_NotifyIconGetRect.restype = ctypes.c_long
 class TrayIcon:
     """Receive native messages and dispatch actions from the Tk polling loop."""
 
-    CLASS_NAME = "AirNote.TrayIcon"
+    CLASS_NAME = f"{APP_NAME}.TrayIcon"
     ICON_ID = 1
     CALLBACK_MESSAGE = 0x8001  # WM_APP + 1
 
@@ -74,7 +82,7 @@ class TrayIcon:
         self.taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
         self.class_registered = self.added = self.version4 = False
         self.activate_pending = self.menu_pending = False
-        self.next_add = 0
+        self.next_add = 0.0
         # Keep the callback alive until the hidden window has been destroyed.
         self.procedure = WNDPROC(self.window_proc)
         try:

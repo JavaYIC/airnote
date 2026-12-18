@@ -8,7 +8,6 @@ from PIL import Image
 
 from glyph_bitmap import text_mask
 
-
 CELL_WIDTH, CELL_HEIGHT = 5, 8
 SYMBOLS = " .:',;!-rv+=*o%#&@"
 PAPER_MATERIAL = np.asarray(((213, 225, 227), (224, 233, 216), (105, 146, 151)), dtype=np.float32) / 255

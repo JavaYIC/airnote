@@ -1,28 +1,62 @@
 """Windows desktop overlays for notes, countdowns and Pomodoro sessions."""
-import copy
 import os
-from pathlib import Path
 import sys
-from time import monotonic
 import tkinter as tk
-from tkinter import messagebox, ttk
 import winsound
+from functools import partial
+from pathlib import Path
+from time import monotonic
+from tkinter import messagebox, ttk
 
-from inline_editor import InlineTextEditing, MenuHeading, MenuItem, POPUP_WIDTH
-from model import (MAX_FOCUS_ROUNDS, MAX_SCALE, MAX_TIMER_SECONDS, MIN_SCALE, WIDGET_KINDS,
-                   load_config, profile_key, resolve, save_config)
-from overlay import TEXT_KEY, WIDTH, HintList
-from settings import SettingsWindow, configure_styles
-from text_blocks import TextBlocks
-from themes import (DEFAULT_THEME, FONT_BODY, FONT_SMALL, MOTION_MS, SPACE, THEMES,
-                    TRAY_MENU_WIDTH, get_theme, interpolate_theme)
-from timers import DEFAULT_TIMER_SETTINGS, Timer, format_time
+from PIL import ImageTk
+
 import win_api
+from book_clock import book_clock
+from branding import APP_NAME, ICON_FILE
+from inline_editor import POPUP_WIDTH, InlineTextEditing, MenuHeading, MenuItem
+from model import (
+    MAX_SCALE,
+    MIN_SCALE,
+    WIDGET_KINDS,
+    ConfigConflict,
+    profile_key,
+    read_config,
+    resolve,
+    save_config,
+)
+from overlay import GAP, TEXT_KEY, WIDTH, HintList
+from pomodoro_controls import dial_palette
+from pomodoro_panel import WIDTH as POMODORO_WIDTH
+from pomodoro_panel import PomodoroPanel
+from settings import SettingsWindow, _png
+from settings_controls import configure_timer_styles, invoke_on_return, settings_palette
+from text_blocks import TextBlocks
+from themes import (
+    DEFAULT_POMODORO_STYLE,
+    DEFAULT_THEME,
+    FONT_BODY,
+    FONT_SMALL,
+    FONT_TITLE,
+    MOTION_MS,
+    POMODORO_STYLES,
+    SPACE,
+    THEMES,
+    TRAY_MENU_WIDTH,
+    get_theme,
+    interpolate_theme,
+)
+from timers import (
+    DEFAULT_TIMER_SETTINGS,
+    Timer,
+    TimerInputError,
+    format_time,
+    parse_timer_fields,
+    timer_preferences,
+)
 
-APP_NAME = "AirNote"
-# Keep the original data folder so existing notes and settings load in AirNote.
+# Keep the original data folder so existing notes and settings load in NotePop.
 CONFIG_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "DeskHint" / "config.json"
-ICON = Path(__file__).resolve().parent / "assets" / "airnote.ico"
+ICON = Path(__file__).resolve().parent / "assets" / ICON_FILE
 EDITOR_CHROME = 116
 TIMER_WIDTH = 248
 WIDGET_NAMES = dict(zip(WIDGET_KINDS, ("倒计时", "自定义文字", "番茄钟")))
@@ -34,27 +68,28 @@ class DeskHint(InlineTextEditing):
         self.root = root
         root.iconbitmap(default=str(ICON))
         try:
-            self.config = load_config(CONFIG_PATH)
+            self.config, self.config_revision = read_config(CONFIG_PATH)
         except (OSError, ValueError) as error:
             messagebox.showerror("配置无法读取", f"请修正或移走原配置后重启。\n{CONFIG_PATH}\n\n{error}")
             root.destroy()
             return
         self.config.setdefault("mode", "application")
-        self.timers = {kind: Timer(kind, self.config.get("timers")) for kind in ("countdown", "pomodoro")}
+        preferences = timer_preferences(self.config.get("timers", {}))
+        self.timers = {kind: Timer(kind, preferences) for kind in ("countdown", "pomodoro")}
+        self.setup_widget = None
+        self.restore_hidden = False
 
         self.current = None
         self.last_render = None
         self.settings = None
         self.tray = None
         self.hidden = self.editing = False
-        self.menu = None
-        self.format_bar = None
-        self.preview_canvas = None
-        self.preview_origin = None
-        self.menu_timer = self.theme_timer = self.notice_timer = None
-        self.drag = None
-        self.wheel_remainder = 0
-        self.position = self.config.get("position")
+        self.closed = False
+        self.map_timer = None
+        self.startup_timer = None
+        self.theme_timer = self.notice_timer = None
+        position = self.config.get("position")
+        self.position = (position[0], position[1]) if position else None
         self.width = self.preferred_width()
         self.monitor_width = WIDTH * 2
         self.max_content = 520
@@ -63,6 +98,7 @@ class DeskHint(InlineTextEditing):
         self.visual_theme = self.theme
         self.hotkey = win_api.VisibilityControl()
         self.reduce_motion = not win_api.animations_enabled()
+        self.next_motion_check = monotonic() + 2
         self.blocks = TextBlocks(self)
 
         root.title(f"{APP_NAME} 桌面便签")
@@ -71,64 +107,24 @@ class DeskHint(InlineTextEditing):
         root.attributes("-topmost", self.topmost)
         root.attributes("-alpha", self.config.get("opacity", 1.0))
         root.attributes("-transparentcolor", TEXT_KEY)
-        self.configure_controls(self.theme)
+        ttk.Style(root).theme_use("clam")
+        root.option_add("*Font", FONT_BODY)
 
         self.content = HintList(root, self.theme, transparent=True)
         self.content.pack(fill="both", expand=True)
-        self.content.set_scale(self.widget_scale)
-        self.content.set_font_family(self.config["font_family"])
-        self.content.set_text_color(self.config["text_color"])
-        self.content.set_text_effect(self.config["text_effect"], animate=not self.reduce_motion)
-        self.content.set_gear(lambda _event: self.begin_edit())
+        self.content.set_scale(self.widget_scale, reflow=False)
+        self.content.prepare_text(self.config["font_family"], self.config["text_color"],
+                                  self.config["text_effect"], animate=not self.reduce_motion)
+        self.content.set_gear(lambda _event: self.begin_edit(), self.drop_gear)
         self.content.bind("<ButtonRelease-1>", self.activate_content, add="+")
         self.content.bind("<Button-3>", self.toggle_menu)
         self.content.bind("<Control-MouseWheel>", self.zoom_with_wheel)
 
-        self.edit_panel = tk.Frame(root, bd=0, padx=12, pady=8)
-        self.header = tk.Frame(self.edit_panel, bd=0)
-        self.header.pack(fill="x", pady=(0, 8))
-        self.heading = tk.Label(self.header, text="编辑文字", anchor="w", padx=0,
-                                bd=0, font=(*FONT_BODY, "bold"))
-        self.heading.pack(side="left", fill="x", expand=True)
-        self.scope = tk.Label(self.header, anchor="e", padx=0, bd=0, font=FONT_SMALL)
-        self.scope.pack(side="right")
-        for widget in (self.header, self.heading, self.scope):
-            widget.bind("<ButtonPress-1>", self.drag_start)
-            widget.bind("<B1-Motion>", self.drag_move)
-            widget.bind("<ButtonRelease-1>", self.drag_end)
-
-        self.edit_tools = tk.Frame(self.edit_panel, bd=0)
-        self.edit_tools.pack(fill="x", pady=(0, 8))
-        self.size_label = tk.Label(self.edit_tools, bd=0, font=FONT_SMALL)
-        self.size_label.pack(side="left", padx=(0, 8))
-        self.edit_scale = tk.DoubleVar(master=root, value=1.0)
-        self.scale_slider = ttk.Scale(self.edit_tools, from_=MIN_SCALE, to=MAX_SCALE, length=90,
-                                     variable=self.edit_scale, command=self.preview_edit_size,
-                                     style="Desk.Horizontal.TScale")
-        self.scale_slider.pack(side="left")
-        self.style_label = tk.Label(self.edit_tools, text="主题", bd=0, font=FONT_SMALL)
-        self.styles = tuple(THEMES)
-        self.style_picker = ttk.Combobox(self.edit_tools, state="readonly", width=8,
-                                        values=tuple(THEMES[key]["name"] for key in self.styles))
-        self.style_picker.pack(side="right", padx=(8, 0))
-        self.style_label.pack(side="right")
-        self.style_picker.bind("<<ComboboxSelected>>", self.preview_edit_style)
-
-        self.footer = tk.Frame(self.edit_panel, bd=0)
-        self.footer.pack(fill="x", side="bottom", pady=(8, 0))
-        self.status = tk.Label(self.footer, font=FONT_SMALL, anchor="w", padx=0, bd=0)
-        ttk.Button(self.footer, text="保存", width=5, style="Note.Primary.TButton",
-                   command=self.save_edit).pack(side="right")
-        ttk.Button(self.footer, text="取消", width=5, style="Note.TButton",
-                   command=self.finish_edit).pack(side="right", padx=(0, SPACE[0]))
-        self.status.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.build_timer_editor()
         self.build_inline_editor()
-        self.timer_panel = tk.Frame(self.edit_panel, bd=0)
-        self.timer_fields = {}
-        self.timer_first_field = None
-        self.timer_preview = None
+        root.bind("<Control-s>", self.save_shortcut)
         root.bind("<Control-Return>", lambda _event: self.save_edit() or "break")
-        root.bind("<Escape>", lambda _event: self.finish_edit() or "break")
+        root.bind("<Escape>", self.cancel_edit)
         root.bind("<Button-3>", self.save_on_right_click, add="+")
 
         self.name = ""
@@ -142,14 +138,79 @@ class DeskHint(InlineTextEditing):
         self.poll_timer = root.after(300, self.poll_loop)
         self.visibility_timer = root.after(100, self.visibility_loop)
 
-    def configure_controls(self, theme):
-        configure_styles(self.root, theme)
-        style = ttk.Style(self.root)
-        for name in ("Note.TButton", "Note.Primary.TButton"):
-            base = "Primary.Desk.TButton" if name == "Note.Primary.TButton" else "Desk.TButton"
-            style.layout(name, style.layout(base))
-            style.configure(name, font=FONT_SMALL, padding=(12, 5),
-                            foreground=style.lookup(base, "foreground"), anchor="center")
+    def build_timer_editor(self):
+        """Keep the settings, preview and footer in stable rows at any scale."""
+        self.edit_panel = tk.Frame(self.root, bd=0, padx=16, pady=14)
+        self.header = tk.Frame(self.edit_panel, bd=0)
+        self.heading = tk.Label(self.header, anchor="w", bd=0, padx=0, font=(*FONT_TITLE, "bold"))
+        self.heading.pack(side="left")
+        self.scope = tk.Label(self.header, anchor="w", bd=0, padx=0, font=FONT_SMALL)
+        self.scope.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        for widget in (self.header, self.heading, self.scope):
+            widget.configure(cursor="fleur")
+            widget.bind("<ButtonPress-1>", self.drag_start)
+            widget.bind("<B1-Motion>", self.drag_move)
+            widget.bind("<ButtonRelease-1>", self.drag_end)
+        self.styles = tuple(THEMES)
+        self.theme_name = tk.StringVar(self.root)
+        self.style_picker = ttk.Combobox(self.header, state="readonly", width=7, font=FONT_SMALL,
+                                         style="Timer.TCombobox", takefocus=True, textvariable=self.theme_name,
+                                         values=tuple(THEMES[key]["name"] for key in self.styles))
+        self.style_picker.pack(side="right", padx=(8, 0))
+        self.style_picker.bind("<<ComboboxSelected>>", self.preview_edit_style)
+        self.style_label = tk.Label(self.header, text="主题", bd=0, font=FONT_SMALL)
+        self.style_label.pack(side="right")
+        self.pomodoro_styles = tuple(POMODORO_STYLES)
+
+        self.edit_tools = tk.Frame(self.edit_panel, bd=0, height=68)
+        self.edit_tools.pack_propagate(False)
+        self.edit_scale = tk.DoubleVar(master=self.root, value=1.0)
+        self.scale_slider = ttk.Scale(self.edit_tools, from_=MIN_SCALE, to=MAX_SCALE, length=98,
+                                     variable=self.edit_scale, command=self.preview_edit_size,
+                                     style="Timer.Horizontal.TScale")
+        self.scale_slider.bind("<Left>", partial(self.adjust_size, -.05))
+        self.scale_slider.bind("<Right>", partial(self.adjust_size, .05))
+        self.edit_panel.bind("<Control-MouseWheel>", self.zoom_with_wheel)
+        self.size_label = tk.Label(self.edit_tools, bd=0, font=FONT_SMALL)
+        self.timer_preview = tk.Label(self.edit_tools, bd=0, padx=0, pady=0, anchor="w")
+        self.timer_preview_photo = None
+        self.timer_preview_key = None
+
+        self.timer_panel = tk.Frame(self.edit_panel, bd=0)
+        self.timer_fields: dict[str, tk.StringVar] = {}
+        self.timer_entries: dict[str, ttk.Entry] = {}
+        self.timer_first_field = None
+        self.auto_start_break = tk.BooleanVar(master=self.root)
+        self.long_break_enabled = tk.BooleanVar(master=self.root)
+        self.status = tk.Label(self.edit_panel, font=FONT_SMALL, anchor="w", bd=0, padx=0, pady=0)
+        self.divider = tk.Frame(self.edit_panel, height=1)
+        self.footer = tk.Frame(self.edit_panel, bd=0)
+        self.timer_reset = ttk.Button(self.footer, text="保存并重置", style="Timer.TButton",
+                                      command=partial(self.save_edit, reset_timer=True))
+        self.timer_start = ttk.Button(self.footer, text="开始专注", style="Primary.Timer.TButton",
+                                      command=partial(self.save_edit, start_timer=True))
+        self.timer_save = ttk.Button(self.footer, text="保存", style="Primary.Timer.TButton",
+                                     command=self.save_edit)
+        self.timer_cancel = ttk.Button(self.footer, text="取消", style="Ghost.Timer.TButton",
+                                       command=self.finish_edit)
+        self.dial_editor = PomodoroPanel(self)
+        self.pomodoro_picker = self.dial_editor.style_choices
+        self.pomodoro_picker.bind("<<ComboboxSelected>>", self.preview_edit_style)
+        self.pack_countdown()
+
+    def pack_countdown(self):
+        self.edit_panel.configure(padx=16, pady=14)
+        self.header.pack(fill="x")
+        self.edit_tools.pack(fill="x")
+        self.scale_slider.pack(side="right", padx=(8, 0))
+        self.size_label.pack(side="right")
+        self.timer_preview.pack(side="left", fill="x", expand=True)
+        self.timer_panel.pack(fill="x")
+        self.status.pack(fill="x", pady=(8, 12))
+        self.divider.pack(fill="x", pady=(0, 12))
+        self.footer.pack(fill="x")
+        self.timer_save.pack(side="right")
+        self.timer_cancel.pack(side="right", padx=(0, SPACE[0]))
 
     @property
     def mode(self):
@@ -157,45 +218,67 @@ class DeskHint(InlineTextEditing):
 
     @property
     def widget(self):
-        return self.config.get("widget", "text")
+        # The tray shortcut can preview a clock without replacing the current
+        # note or persisting a widget change until the user commits.
+        return self.setup_widget or self.config.get("widget", "text")
 
     @property
     def widget_scale(self):
         return self.config.get("widget_scale", 1.0)
 
     @property
+    def pomodoro_style(self):
+        style = self.config.get("pomodoro_style")
+        return style if style in self.pomodoro_styles else DEFAULT_POMODORO_STYLE
+
+    @property
     def editing_text(self):
         return self.editing and self.widget == "text"
 
-    def preferred_width(self):
-        return round((WIDTH if self.widget == "text" else TIMER_WIDTH) * self.widget_scale)
+    def preferred_width(self, scale=None):
+        return round((WIDTH if self.widget == "text" else TIMER_WIDTH)
+                     * (self.widget_scale if scale is None else scale))
 
     @property
     def topmost(self):
         return self.config.get("topmost", True)
 
-    def persist(self, *, report=True):
+    def persist(self, updated, *, report=True, parent=None):
+        """Publish the in-memory snapshot only after a successful disk write."""
         try:
-            save_config(CONFIG_PATH, self.config)
-            return True
-        except OSError as error:
-            if report:
-                messagebox.showerror("保存失败", str(error), parent=self.settings or self.root)
+            revision = save_config(CONFIG_PATH, updated, expected_revision=self.config_revision)
+        except (OSError, ValueError) as error:
+            self.save_error = str(error)
+            if report or isinstance(error, ConfigConflict):
+                messagebox.showerror("保存失败", self.save_error, parent=parent or self.settings or self.root)
             return False
+        self.config, self.config_revision = updated, revision
+        return True
 
     def apply_palette(self, theme):
         self.visual_theme = theme
         self.root.configure(bg=theme["bg"] if self.editing and not self.editing_text else TEXT_KEY)
+        timer_open = self.editing and not self.editing_text
+        palette = theme
+        if timer_open:
+            palette = dial_palette(theme) if self.dial_editor.active else settings_palette(theme)
+        bg = palette["bg"] if timer_open else palette["toolbar"]
+        if timer_open and not self.dial_editor.active:
+            configure_timer_styles(self.root, palette, _png, self.style_picker)
+            self.root.configure(bg=bg)
         for widget in (self.edit_panel, self.header, self.edit_tools, self.footer, self.timer_panel):
-            widget.configure(bg=theme["toolbar"])
-        self.heading.configure(bg=theme["toolbar"], fg=theme["text"])
-        self.scope.configure(bg=theme["toolbar"], fg=theme["muted"])
-        for label in (self.size_label, self.style_label):
-            label.configure(bg=theme["toolbar"], fg=theme["muted"])
+            widget.configure(bg=bg)
+        self.divider.configure(bg=palette["border"])
+        for label in (self.heading, self.timer_preview):
+            label.configure(bg=bg, fg=palette["text"])
+        for label in (self.size_label, self.style_label, self.scope):
+            label.configure(bg=bg, fg=palette["muted"])
         for child in self.timer_panel.winfo_children():
             if isinstance(child, tk.Label):
-                child.configure(bg=theme["toolbar"], fg=theme["text"])
-        self.status.configure(bg=theme["toolbar"], fg=theme[self.status_role])
+                child.configure(bg=bg, fg=palette["text"])
+        self.status.configure(bg=bg, fg=palette[self.status_role])
+        if self.dial_editor.active:
+            self.dial_editor.apply_palette(palette, _png)
         self.editor.configure(bg=TEXT_KEY, fg=theme["text"], insertbackground=theme["text"],
                               selectbackground=theme["selected"], selectforeground=theme["selection_text"])
         self.content.set_theme(theme)
@@ -203,8 +286,12 @@ class DeskHint(InlineTextEditing):
             self.format_bar.apply_theme(theme)
 
     def on_map(self, event):
-        if event.widget == self.root:
-            self.root.after_idle(self.reposition)
+        if event.widget == self.root and self.map_timer is None:
+            self.map_timer = self.root.after_idle(self._mapped)
+
+    def _mapped(self):
+        self.map_timer = None
+        self.reposition()
 
     def reposition(self):
         if not self.root.winfo_ismapped():
@@ -215,60 +302,65 @@ class DeskHint(InlineTextEditing):
         self.fit_monitor(*self.position, repaint=True)
         win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
 
-    def fit_monitor(self, x, y, *, repaint=False, anchored=False):
-        left, top, right, bottom = win_api.work_area(point=(x, y))
+    def fit_monitor(self, x, y, *, repaint=False, anchored=False, scale=None):
+        area = win_api.work_area(self.root) if anchored else win_api.work_area(point=(x, y))
+        left, top, right, bottom = area
         self.monitor_width = max(200, right - left - 16)
-        width = min(self.preferred_width(), self.monitor_width)
+        width = min(self.preferred_width(scale), self.monitor_width)
         max_content = max(102, min(520, bottom - top - EDITOR_CHROME - 20))
         if (width, max_content) != (self.width, self.max_content) or repaint:
             self.width, self.max_content = width, max_content
             if self.editing_text:
                 self.measure_inline_text()
-            elif self.editing:
-                self.resize_overlay()
-            else:
+            elif not self.editing:
                 scroll = self.content.yview()[0]
-                self.refresh_note(force=True)
+                self.content.set_scale(self.widget_scale if scale is None else scale, reflow=False)
+                self.refresh_note(force=True, resize=False)
                 self.content.yview_moveto(scroll)
+        # Pick the monitor before moving. Moving twice while Tk still reports
+        # the old, larger size can shift the anchor onto a neighbouring display.
+        width, height = self.overlay_width(), self.overlay_height()
+        self.root.geometry(f"{width}x{height}")
+        if repaint or anchored:
+            self.position = win_api.clamp_to_area(area, x, y, width, height, margin=4)
         else:
-            self.resize_overlay()
-        self.position = win_api.clamp_window(self.root, x, y, self.overlay_width(), self.overlay_height(),
-                                             margin=4, anchored=anchored)
+            # Dragging is the one case where the new rectangle chooses the monitor.
+            self.position = win_api.clamp_window(self.root, x, y, width, height, margin=4)
         win_api.place_window(self.root, *self.position)
         self.follow_format_bar(*self.position)
 
     def overlay_width(self):
         if self.editing and not self.editing_text:
-            return min(self.monitor_width, max(WIDTH, self.width))
+            return min(self.monitor_width, POMODORO_WIDTH if self.dial_editor.active else 408)
         return self.content.fitted_width
 
     def overlay_height(self):
         if self.editing and not self.editing_text:
-            base_height = 254 if self.widget == "pomodoro" else 228
-            return base_height + round(24 * max(0, self.edit_scale.get() - 1))
+            return self.dial_editor.height if self.dial_editor.active else 272
         return self.content_height
 
     def resize_overlay(self):
         width, height = self.overlay_width(), self.overlay_height()
         self.root.geometry(f"{width}x{height}")
-        if not self.root.winfo_ismapped():
+        if self.content.dragging_gear or not self.root.winfo_ismapped():
             return
         if self.position is not None:
             self.position = win_api.clamp_window(self.root, *self.position, width, height, margin=4, anchored=True)
             win_api.place_window(self.root, *self.position)
             self.follow_format_bar(*self.position)
 
+    def save_position(self, position):
+        return self.persist({**self.config, "position": list(position)})
+
     def save_wheel_scale(self, scale):
-        previous, position = self.config, self.position
-        self.config = {**previous, "widget_scale": scale}
-        self.content.set_scale(scale)
+        position = self.position
+        updated = {**self.config, "widget_scale": scale}
         if self.position is not None:
-            self.fit_monitor(*self.position, repaint=True, anchored=True)
+            self.fit_monitor(*self.position, repaint=True, anchored=True, scale=scale)
         if self.position is not None and self.position != position:
-            self.config["position"] = list(self.position)
-        if not self.persist():
-            self.config, self.position = previous, position
-            self.content.set_scale(self.widget_scale)
+            updated["position"] = list(self.position)
+        if not self.persist(updated):
+            self.position = position
             self.reposition()
 
     def toggle_pin(self):
@@ -288,7 +380,10 @@ class DeskHint(InlineTextEditing):
             self.root.withdraw()
 
     def show_overlay(self):
+        was_hidden = self.hidden
         self.hidden = False
+        if was_hidden:
+            self.poll()
         self.root.deiconify()
         self.root.update_idletasks()
         win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
@@ -319,6 +414,13 @@ class DeskHint(InlineTextEditing):
             self.toggle_hidden()
 
     def visibility_loop(self):
+        try:
+            self.update_visibility()
+        finally:
+            if not self.closed:
+                self.visibility_timer = self.root.after(100, self.visibility_loop)
+
+    def update_visibility(self):
         if self.tray is not None:
             self.tray.poll()
             if self.tray is None:
@@ -329,12 +431,13 @@ class DeskHint(InlineTextEditing):
             if not self.editing and self.root.winfo_ismapped():
                 self.content.update_gear_at(*pointer)
             self.blocks.update_gears(*pointer)
-        self.visibility_timer = self.root.after(100, self.visibility_loop)
 
     def cleanup(self, event):
         if event.widget != self.root:
             return
-        for timer in (self.menu_timer, self.theme_timer, self.notice_timer, self.poll_timer, self.visibility_timer):
+        self.closed = True
+        for timer in (self.menu_timer, self.theme_timer, self.notice_timer, self.map_timer, self.startup_timer,
+                      self.poll_timer, self.visibility_timer):
             if timer is not None:
                 self.root.after_cancel(timer)
         if self.tray is not None:
@@ -343,20 +446,37 @@ class DeskHint(InlineTextEditing):
         self.hotkey.close()
 
     def poll(self):
-        completed = [timer.tick() for timer in self.timers.values()]
-        if any(completed):
+        countdown_done = self.timers["countdown"].tick()
+        pomodoro_done = self.timers["pomodoro"].tick()
+        if self.editing and self.widget == "pomodoro":
+            if pomodoro_done:
+                self.refresh_timer_preview()
+            if not self.hidden and self.notice_timer is None:
+                self.show_pomodoro_progress()
+        if countdown_done or pomodoro_done:
             try:
                 winsound.MessageBeep(winsound.MB_ICONASTERISK)
             except RuntimeError:
                 pass
-        current = win_api.foreground()
-        if current:
-            self.current = current
-        self.refresh_note()
+        if not self.hidden:
+            now = monotonic()
+            if now >= self.next_motion_check:
+                self.next_motion_check = now + 2
+                reduced = not win_api.animations_enabled()
+                if self.reduce_motion != reduced:
+                    self.sync_motion(reduced)
+                    for block in self.blocks.windows.values():
+                        block.sync_motion(reduced)
+            if self.widget == "text" and self.mode == "application":
+                self.current = win_api.foreground() or self.current
+            self.refresh_note()
 
     def poll_loop(self):
-        self.poll()
-        self.poll_timer = self.root.after(300, self.poll_loop)
+        try:
+            self.poll()
+        finally:
+            if not self.closed:
+                self.poll_timer = self.root.after(300, self.poll_loop)
 
     def note_target(self):
         current = self.current or {}
@@ -366,24 +486,42 @@ class DeskHint(InlineTextEditing):
     def activate_content(self, _event):
         timer = self.timers.get(self.widget)
         if timer is not None and not self.editing:
+            if timer.running and not timer.seconds_left:
+                # Finish the phase the user still sees, without toggling the next one.
+                self.poll()
+                return
             timer.toggle()
             self.refresh_note()
 
-    def refresh_note(self, *, force=False):
+    def refresh_note(self, *, force=False, resize=True):
         if self.editing and not force:
             return
+        rendered: tuple
         timer = self.timers.get(self.widget)
         fixed = self.mode == "fixed"
         if timer is not None:
             name = PHASE_NAMES[timer.phase]
+            book_phase = None
+            paused = timer.started and not timer.running
             remaining = timer.seconds_left
             text = format_time(remaining)
             hint = "点击暂停" if timer.running else "点击开始"
             if self.widget == "pomodoro":
+                if self.pomodoro_style == "book":
+                    book_phase = timer.phase
+                if timer.phase == "short_break" and not timer.long_break_enabled:
+                    name = "休息"
                 name = "番茄钟 · " + name
+                if paused:
+                    hint = "点击继续"
+                if timer.started or timer.completed_focus:
+                    number = timer.completed_focus + int(timer.phase == "focus")
+                    hint = f"第 {number} 轮 · {hint}"
+                else:
+                    hint = "点击开始 · 齿轮设置"
             elif remaining == 0:
                 hint = "已结束 · 点击重新开始"
-            rendered = (self.widget, name, text, hint)
+            rendered = (self.widget, name, text, hint, book_phase, paused)
         else:
             current = self.current or {}
             name, text, bound = (("桌面便签", self.config["fallback"], False) if fixed else
@@ -392,45 +530,82 @@ class DeskHint(InlineTextEditing):
         first_render = self.last_render is None
         if not force and rendered == self.last_render:
             return
-        self.last_render = rendered
         self.name, self.display_text = name, text
         scope = name if timer is not None or not fixed else "拖动标题移动"
         self.scope.configure(text=scope[:12] + "…" if len(scope) > 12 else scope)
         previous_width = self.content.fitted_width
         self.content.set_view(self.width, self.max_content)
-        height = self.content.render_timer(name, text, hint) if timer is not None else self.content.render(text, plain=fixed)
+        if timer is not None:
+            height = self.content.render_timer(name, text, hint, book_phase, paused)
+        else:
+            height = self.content.render(text, plain=fixed)
         if first_render or force or height != self.content_height or self.content.fitted_width != previous_width:
             self.content_height = height
-            self.resize_overlay()
+            if resize:
+                self.resize_overlay()
+        self.last_render = rendered
         if self.notice_timer is None and not self.editing:
             self.default_status()
 
     def default_status(self):
         self.notice_timer = None
-        label = "右键保存并退出"
         self.status_role = "muted"
-        self.status.configure(text=label, fg=self.visual_theme["muted"])
+        self.status.configure(fg=self.visual_theme["muted"])
+        if self.widget == "pomodoro":
+            self.show_pomodoro_progress()
+        else:
+            self.status.configure(text="保存会保留当前进度，重置会应用新时长")
+
+    def show_pomodoro_progress(self):
+        timer = self.timers["pomodoro"]
+        if timer.started:
+            phase = PHASE_NAMES[timer.phase]
+            state = "剩余" if timer.running else "暂停"
+            label = f"{phase} · {state} {format_time(timer.seconds_left)}"
+        else:
+            label = "" if timer.phase == "focus" else f"{PHASE_NAMES[timer.phase]} · 待开始"
+        if self.status.cget("text") != label:
+            self.status.configure(text=label)
 
     def notify(self, text, role="success"):
+        if self.editing_text and self.format_bar is not None:
+            self.format_bar.notify(text)
+            return
+        if self.dial_editor.appearance:
+            self.dial_editor.leave_appearance()
         if self.notice_timer is not None:
             self.root.after_cancel(self.notice_timer)
         self.status_role = role
         self.status.configure(text=text, fg=self.visual_theme[role])
         self.notice_timer = self.root.after(2500, self.default_status)
 
-    def begin_edit(self):
+    def begin_edit(self, *, pomodoro=False):
         if self.settings and self.settings.winfo_exists():
-            self.open_settings()
-            return
+            # A binding dialog can hold an unsaved path before the settings
+            # page itself is marked dirty. Leave that modal in charge.
+            for window in self.settings.winfo_children():
+                if isinstance(window, tk.Toplevel) and window.winfo_viewable():
+                    window.lift()
+                    return
+            if not pomodoro or self.settings.dirty or self.settings.editor.edit_modified():
+                self.open_settings()
+                if pomodoro:
+                    self.settings.show_notice("请先保存或取消提示内容的修改", "danger")
+                return
+            self.settings.close()
         self.close_menu()
         self.drag = None
         if self.editing:
             self.show_overlay()
             return
+        if self.hidden and self.widget == "text" and self.mode == "application":
+            self.current = win_api.foreground() or self.current
         self.refresh_note()
         self.edit_target = self.note_target()
         self.edit_original_position = self.position
         self.edit_position_changed = False
+        self.restore_hidden = pomodoro and self.hidden
+        self.setup_widget = "pomodoro" if pomodoro else None
         self.wheel_remainder = 0
         if self.theme_timer is not None:
             self.root.after_cancel(self.theme_timer)
@@ -442,129 +617,224 @@ class DeskHint(InlineTextEditing):
         theme_id = self.config.get("theme", DEFAULT_THEME)
         self.style_picker.current(self.styles.index(theme_id if theme_id in self.styles else DEFAULT_THEME))
         if self.editing_text:
-            self.begin_inline_text()
+            self.begin_inline_text(self.config, self.display_text)
             return
-        self.heading.configure(text="编辑" + WIDGET_NAMES[self.widget])
+        self.heading.configure(text=WIDGET_NAMES[self.widget])
+        self.scope.configure(text="")
         self.populate_timer_editor()
         self.preview_edit_size()
         self.apply_palette(self.theme)
         self.edit_panel.pack(fill="both", expand=True)
-        self.root.configure(bg=self.visual_theme["bg"])
-        self.root.attributes("-transparentcolor", "")
+        self.root.attributes("-transparentcolor", GAP if self.dial_editor.active else "")
         self.root.attributes("-alpha", 1.0)
         if self.notice_timer is not None:
             self.root.after_cancel(self.notice_timer)
         self.default_status()
         self.resize_overlay()
         self.show_overlay()
+        if self.widget == "pomodoro":
+            self.timer_entries["focus_seconds"].selection_range(0, "end")
 
     def populate_timer_editor(self):
         for child in self.timer_panel.winfo_children():
             child.destroy()
+        self.timer_fields.clear()
+        self.timer_entries.clear()
         values = {**DEFAULT_TIMER_SETTINGS, **self.config.get("timers", {})}
-        if self.widget == "countdown":
+        if self.widget == "pomodoro":
+            self.dial_editor.prepare(values)
+        else:
+            self.timer_reset.pack(side="left")
             minutes, seconds = divmod(values["countdown_seconds"], 60)
             fields = (("minutes", "分钟", minutes), ("seconds", "秒", seconds))
+            for index, (key, label, value) in enumerate(fields):
+                pad = (4, 0) if index else (0, 4)
+                self.timer_panel.columnconfigure(index, weight=1, uniform="field")
+                tk.Label(self.timer_panel, text=label, font=FONT_SMALL, bd=0, padx=0, anchor="w").grid(
+                    row=0, column=index, sticky="w", padx=pad, pady=(0, 5))
+                entry = self.timer_entry(self.timer_panel, key, value)
+                entry.grid(row=1, column=index, sticky="ew", padx=pad)
+            self.timer_first_field = self.timer_entries["minutes"]
+        self.update_timer_preview()
+
+    def timer_entry(self, parent, key, value, *, maximum=None):
+        variable = self.timer_fields[key] = tk.StringVar(master=self.root, value=str(value))
+        entry: ttk.Entry
+        if maximum is None:
+            entry = ttk.Entry(parent, width=1, font=FONT_BODY, style="Timer.TEntry", textvariable=variable)
         else:
-            fields = (("focus_seconds", "专注（分）", values["focus_seconds"] // 60),
-                      ("short_break_seconds", "短休（分）", values["short_break_seconds"] // 60),
-                      ("long_break_seconds", "长休（分）", values["long_break_seconds"] // 60),
-                      ("long_break_every", "长休间隔（轮）", values["long_break_every"]))
-        self.timer_fields = {}
-        self.timer_first_field = None
-        self.timer_preview = tk.Label(self.timer_panel, bd=0, anchor="w",
-                                      text=format_time(self.timers[self.widget].seconds_left))
-        self.timer_preview.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 7))
-        for index, (key, label, value) in enumerate(fields):
-            row, column = divmod(index, 2)
-            column *= 2
-            tk.Label(self.timer_panel, text=label, font=FONT_SMALL, bd=0, anchor="w").grid(
-                row=row + 1, column=column, sticky="w", padx=(0, 6), pady=2)
-            variable = self.timer_fields[key] = tk.StringVar(master=self.root, value=str(value))
-            entry = ttk.Entry(self.timer_panel, width=7, textvariable=variable)
-            entry.grid(row=row + 1, column=column + 1, sticky="ew", padx=(0, 8), pady=2)
-            self.timer_panel.columnconfigure(column + 1, weight=1)
-            if self.timer_first_field is None:
-                self.timer_first_field = entry
-        ttk.Button(self.timer_panel, text="保存并重置", style="Note.TButton",
-                   command=lambda: self.save_edit(reset_timer=True)).grid(
-            row=3, column=0, columnspan=4, sticky="w", pady=(7, 0))
-        self.timer_panel.pack(fill="both", expand=True)
+            entry = ttk.Spinbox(parent, from_=1, to=maximum, increment=1, font=FONT_BODY,
+                                style="Rule.TSpinbox", textvariable=variable)
+        self.timer_entries[key] = entry
+        variable.trace_add("write", partial(self.update_timer_preview, key))
+        if self.widget == "pomodoro":
+            entry.bind("<Return>", partial(invoke_on_return, button=self.timer_start))
+        return entry
+
+    def update_timer_preview(self, field=None, *_):
+        if self.dial_editor.active and field in self.timer_fields:
+            # A Chinese IME can enter full-width digits. Tk spinboxes otherwise
+            # treat them as an empty value on the next increment.
+            variable = self.timer_fields[field]
+            raw = variable.get()
+            if len(raw) <= 8 and not raw.isascii() and raw.isdecimal():
+                variable.set("".join(str(int(char)) for char in raw))
+        for entry in self.timer_entries.values():
+            entry.state(["!invalid"])
+        if self.dial_editor.active:
+            self.dial_editor.update_fields()
+        self.refresh_timer_preview()
+        if self.notice_timer is not None:
+            self.root.after_cancel(self.notice_timer)
+            self.default_status()
+
+    def refresh_timer_preview(self):
+        timer = self.timers[self.widget]
+        if self.widget == "pomodoro":
+            if self.scope.cget("text") != PHASE_NAMES[timer.phase]:
+                self.scope.configure(text=PHASE_NAMES[timer.phase])
+            action = "开始专注" if timer.phase == "focus" else "开始休息"
+            action = "重新开始" if timer.started else action
+            if self.timer_start.cget("text") != action:
+                self.timer_start.configure(text=action)
+                self.dial_editor.layout_buttons()
+        try:
+            values = self.timer_settings_from_editor()
+        except TimerInputError:
+            clock = "--:--"
+        else:
+            key = timer.phase + "_seconds"
+            seconds = values.get(key, self.config.get("timers", {}).get(key, DEFAULT_TIMER_SETTINGS[key]))
+            clock = format_time(seconds)
+        if self.dial_editor.dragging:
+            # The appearance page is hidden. Opening it paints the latest value.
+            if self.timer_preview_photo is not None or self.timer_preview.cget("text") != clock:
+                self.timer_preview.configure(text=clock, image="")
+                self.timer_preview_photo = None
+        else:
+            self.paint_timer_preview(clock)
+
+    def paint_timer_preview(self, clock):
+        photo = None
+        if (clock and clock != "--:--" and self.widget == "pomodoro"
+                and self.pomodoro_styles[self.pomodoro_picker.current()] == "book"):
+            dark = THEMES[self.styles[self.style_picker.current()]]["mode"] == "dark"
+            key = (clock, self.timers["pomodoro"].phase, dark, self.edit_scale.get())
+            if self.timer_preview_photo is not None and self.timer_preview_key == key:
+                return
+            try:
+                preview = book_clock(clock, self.timers["pomodoro"].phase, dark=dark,
+                                     scale=self.edit_scale.get(), desktop=False)
+                preview.thumbnail((310, 94))
+                photo = ImageTk.PhotoImage(preview, master=self.timer_preview)
+                self.timer_preview_key = key
+            except OSError:
+                pass  # The plain time stays visible if Windows cannot supply the glyphs.
+        self.timer_preview.configure(text=clock, image=photo or "")
+        self.timer_preview_photo = photo
 
     def focus_editor(self):
         widget = self.editor if self.widget == "text" else self.timer_first_field
+        if self.dial_editor.appearance:
+            widget = self.dial_editor.done
         if widget is not None:
             widget.focus_force()
 
     def preview_edit_size(self, _event=None):
+        if self.editing_text:
+            self.measure_inline_text()
+            return
         scale = self.edit_scale.get()
-        self.size_label.configure(text=f"大小 {scale:.0%}")
-        if self.timer_preview is not None and self.timer_preview.winfo_exists():
-            self.timer_preview.configure(font=("Consolas", -round(25 * scale), "bold"))
-        if self.editing and self.widget != "text":
-            self.resize_overlay()
+        if self.dial_editor.active and _event is not None:
+            # Match the 5% keyboard and wheel steps without rounding a saved
+            # custom scale just because its editor was opened.
+            scale = round(scale * 20) / 20
+            self.edit_scale.set(scale)
+        self.size_label.configure(text=f"{scale:.0%}" if self.dial_editor.active else f"大小 {scale:.0%}")
+        self.timer_preview.configure(font=("Consolas", -min(43, round(31 * scale)), "bold"))
+        if self.widget == "pomodoro":
+            self.paint_timer_preview(self.timer_preview.cget("text"))
+
+    def adjust_size(self, step, _event):
+        self.edit_scale.set(round(max(MIN_SCALE, min(MAX_SCALE, self.edit_scale.get() + step)), 2))
+        self.preview_edit_size()
+        return "break"
 
     def preview_edit_style(self, _event=None):
         theme = get_theme(self.styles[self.style_picker.current()])
-        self.configure_controls(theme)
         self.apply_palette(theme)
+        self.refresh_timer_preview()
 
     def timer_settings_from_editor(self):
-        try:
-            values = {key: int(variable.get()) for key, variable in self.timer_fields.items()}
-        except ValueError:
-            raise ValueError("请输入整数时长") from None
-        if self.widget == "countdown":
-            minutes, seconds = values["minutes"], values["seconds"]
-            if minutes < 0 or not 0 <= seconds < 60 or not 0 < minutes * 60 + seconds <= MAX_TIMER_SECONDS:
-                raise ValueError("秒数为 0–59，总时长最多 24 小时")
-            return {"countdown_seconds": minutes * 60 + seconds}
-        if not all(1 <= values[key] <= MAX_TIMER_SECONDS // 60 for key in ("focus_seconds", "short_break_seconds", "long_break_seconds")):
-            raise ValueError("番茄钟时长须为 1–1440 分钟")
-        if not 1 <= values["long_break_every"] <= MAX_FOCUS_ROUNDS:
-            raise ValueError("长休间隔须为 1–99 轮")
-        return {key: value * 60 if key.endswith("_seconds") else value for key, value in values.items()}
+        fields = {key: var.get() for key, var in self.timer_fields.items()}
+        values = parse_timer_fields(self.widget, fields, long_break_enabled=self.long_break_enabled.get())
+        if self.widget == "pomodoro":
+            values.update(auto_start_break=self.auto_start_break.get(), long_break_enabled=self.long_break_enabled.get())
+        return values
 
-    def save_edit(self, *, reset_timer=False):
+    def save_edit(self, *, reset_timer=False, start_timer=False):
         if not self.editing:
             return
         self.close_menu()
-        previous = self.config
-        updated = copy.deepcopy(previous)
+        updated = self.config.copy()
         timer = self.timers.get(self.widget)
         if timer is not None:
             try:
                 timer_settings = self.timer_settings_from_editor()
-            except ValueError as error:
+            except TimerInputError as error:
+                if self.dial_editor.appearance:
+                    self.dial_editor.leave_appearance()
+                entry = self.timer_entries[error.field]
+                entry.state(["invalid"])
+                if error.field in self.dial_editor.dials:
+                    self.dial_editor.dials[error.field].redraw()
+                entry.focus_set()
+                entry.selection_range(0, "end")
                 self.notify(str(error), "danger")
                 return
             updated["timers"] = {**updated.get("timers", {}), **timer_settings}
+            updated["widget"] = self.widget
+            if self.widget == "pomodoro":
+                chosen = self.pomodoro_styles[self.pomodoro_picker.current()]
+                if chosen != self.pomodoro_style:
+                    updated["pomodoro_style"] = chosen
         else:
             text = self.editor.get("1.0", "end-1c")
             if self.edit_target:
-                updated["profiles"][self.edit_target]["text"] = text
+                profiles = self.config["profiles"]
+                updated["profiles"] = {**profiles, self.edit_target: {**profiles[self.edit_target], "text": text}}
             else:
                 updated["fallback"] = text
             updated["font_family"] = self.edit_font
             updated["text_effect"] = self.edit_effect
             updated["text_color"] = self.edit_color
         updated["widget_scale"] = round(self.edit_scale.get(), 2)
-        updated["theme"] = self.styles[self.style_picker.current()]
+        chosen_theme = self.styles[self.style_picker.current()]
+        # Preserve unknown IDs from newer versions when the user only edits text or time.
+        if timer is not None and (updated.get("theme") in self.styles or chosen_theme != DEFAULT_THEME):
+            updated["theme"] = chosen_theme
         if self.editing_text:
             self.measure_inline_text()
         if self.position is not None and (self.edit_position_changed
                                           or (self.editing_text and self.position != self.edit_original_position)):
             updated["position"] = list(self.position)
-        self.config = updated
-        if not self.persist(report=self.editing_text):
-            self.config = previous
-            self.notify("保存失败，编辑内容已保留", "danger")
+        if not self.persist(updated, report=self.editing_text):
+            self.notify("保存失败，已保留修改", "danger")
             return
         if timer is not None:
             timer.configure(timer_settings)
-            if reset_timer:
+            if reset_timer or start_timer:
                 timer.reset()
+            if start_timer:
+                timer.start()
         self.finish_edit(saved=True)
+
+    def cancel_edit(self, _event=None):
+        if self.dial_editor.appearance:
+            self.dial_editor.leave_appearance(cancel=True)
+        else:
+            self.finish_edit()
+        return "break"
 
     def finish_edit(self, *, saved=False):
         if not self.editing:
@@ -578,38 +848,39 @@ class DeskHint(InlineTextEditing):
         if not saved or (self.widget != "text" and not self.edit_position_changed):
             self.position = self.edit_original_position
         self.edit_panel.pack_forget()
-        self.editor.pack_forget()
-        if self.format_bar is not None:
-            self.format_bar.destroy()
-            self.format_bar = None
+        self.dial_editor.close()
+        if self.widget == "text":
+            self.end_inline_text()
+        self.setup_widget = None
         self.content.pack(fill="both", expand=True)
         self.root.configure(bg=TEXT_KEY)
         self.root.attributes("-transparentcolor", TEXT_KEY)
         self.root.attributes("-alpha", self.config.get("opacity", 1.0))
         previous_theme = self.theme
         self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))
-        self.configure_controls(self.theme)
         self.apply_palette(self.theme)
         if self.theme != previous_theme:
             self.blocks.apply_theme(self.theme)
         self.content.font.configure(weight="normal", slant="roman")
-        self.content.set_font_family(self.config["font_family"])
-        self.content.set_text_color(self.config["text_color"])
-        self.content.set_text_effect(self.config["text_effect"], animate=not self.reduce_motion)
-        self.content.set_scale(self.widget_scale)
+        self.content.prepare_text(self.config["font_family"], self.config["text_color"],
+                                  self.config["text_effect"], animate=not self.reduce_motion)
+        self.content.set_scale(self.widget_scale, reflow=False)
         if self.position is not None:
             self.fit_monitor(*self.position, repaint=True)
         else:
             self.width = min(self.preferred_width(), self.monitor_width)
             self.refresh_note(force=True)
         win_api.make_overlay(self.root, activate=False, topmost=self.topmost)
+        if self.restore_hidden and not saved and not self.hidden:
+            self.toggle_hidden()
+        self.restore_hidden = False
 
     def toggle_menu(self, event=None, *, position=None, choose_widget=False, tray=False):
         if self.menu:
             self.close_menu()
             return
         if choose_widget:
-            items = tuple(MenuItem(label, lambda key=kind: self.change_widget(key), self.widget == kind)
+            items = tuple(MenuItem(label, partial(self.change_widget, kind), self.widget == kind)
                           for kind, label in WIDGET_NAMES.items())
         else:
             items = self.context_menu_items(tray=tray)
@@ -627,14 +898,16 @@ class DeskHint(InlineTextEditing):
         visibility = MenuItem("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden,
                               icon="show" if self.hidden else "hide")
         quit_item = MenuItem("退出", self.quit, icon="exit")
-        modes = ()
+        modes: tuple[MenuItem, ...] = ()
         if self.widget == "text":
             modes = (
                 MenuItem("固定便签", lambda: self.change_mode("fixed"), self.mode == "fixed", icon="note"),
                 MenuItem("跟随应用", lambda: self.change_mode("application"), self.mode == "application", icon="app"),
             )
+        items: tuple[MenuItem | MenuHeading | None, ...]
         if tray:
-            items = (MenuHeading("组件", WIDGET_NAMES[self.widget]), pin, visibility, None, *text_blocks, None)
+            pomodoro = MenuItem("番茄钟…", partial(self.begin_edit, pomodoro=True), icon="timer")
+            items = (MenuHeading("组件", WIDGET_NAMES[self.widget]), pin, visibility, None, pomodoro, *text_blocks, None)
             if modes:
                 items += (MenuHeading("显示方式"), *modes, None)
             return (*items, settings, None, quit_item)
@@ -650,6 +923,8 @@ class DeskHint(InlineTextEditing):
             return
         if kind != self.widget and not self.save_appearance(widget=kind):
             return
+        if not self.hidden and kind == "text" and self.mode == "application":
+            self.current = win_api.foreground() or self.current
         self.show_overlay()
         self.reposition()
 
@@ -657,7 +932,9 @@ class DeskHint(InlineTextEditing):
         if self.editing:
             self.notify("请先保存或取消编辑")
         elif self.mode != mode and self.save_appearance(mode=mode):
-            self.refresh_note()
+            self.poll()
+            if self.settings is not None:
+                self.settings.update_format_hint()
 
     def open_settings(self):
         if self.editing:
@@ -669,12 +946,12 @@ class DeskHint(InlineTextEditing):
             self.settings.lift()
             self.settings.focus_force()
             return
+        self.current = win_api.foreground() or self.current
         self.settings = SettingsWindow(self, APP_NAME)
         self.settings.present()
 
     def apply_theme(self):
         target = self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))
-        self.configure_controls(target)
         self.blocks.apply_theme(target)
         if self.settings and self.settings.winfo_exists():
             self.settings.apply_theme(target)
@@ -684,7 +961,10 @@ class DeskHint(InlineTextEditing):
 
         def settle():
             self.apply_palette(target)
-            if not self.editing and self.widget == "text" and self.config["text_effect"] in ("wave", "ascii", "tech"):
+            effect = self.config["text_effect"]
+            book = self.widget == "pomodoro" and self.pomodoro_style == "book"
+            animated_ink = self.widget == "text" and effect in ("wave", "ascii", "tech", "glitch")
+            if not self.editing and (book or animated_ink):
                 scroll = self.content.yview()[0]
                 self.refresh_note(force=True)
                 self.content.yview_moveto(scroll)
@@ -707,10 +987,7 @@ class DeskHint(InlineTextEditing):
         animate()
 
     def save_appearance(self, **changes):
-        previous = self.config
-        self.config = {**previous, **changes}
-        if not self.persist():
-            self.config = previous
+        if not self.persist({**self.config, **changes}):
             return False
         if "theme" in changes:
             self.apply_theme()
@@ -736,8 +1013,10 @@ class DeskHint(InlineTextEditing):
             self.settings.close()
             if self.settings is not None:
                 return
-        if self.persist():
-            self.root.destroy()
+        # Each committed edit is already durable. Closing a read-only note
+        # must not rewrite an externally edited file or fail on a full disk.
+        self.root.update_idletasks()
+        self.root.destroy()
 
 
 def main():
@@ -761,9 +1040,9 @@ def main():
         application.show_overlay()
         application.tray = TrayIcon(APP_NAME, ICON, application.open_from_tray, application.open_tray_menu)
         if "--edit" in sys.argv:
-            root.after_idle(application.begin_edit)
+            application.startup_timer = root.after_idle(application.begin_edit)
         elif "--settings" in sys.argv:
-            root.after(200, application.open_settings)
+            application.startup_timer = root.after(200, application.open_settings)
         root.mainloop()
     finally:
         if mutex:

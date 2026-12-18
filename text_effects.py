@@ -1,9 +1,11 @@
 """Native rendering for the staggered wave and rainbow jelly text styles."""
+import tkinter.font as tkfont
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 from math import ceil, cos, radians, sin
 from time import monotonic
-import tkinter.font as tkfont
 from unicodedata import bidirectional, category
 
 from PIL import Image, ImageFilter
@@ -89,7 +91,8 @@ def supports_glyph_effect(text):
 def _wrapped_rows(text, available, advance):
     """Wrap on spaces when possible, then between glyphs in long words."""
     for paragraph in text.expandtabs(8).split("\n"):
-        row, used, break_after = [], 0, 0
+        row: list[tuple[str, int]] = []
+        used, break_after = 0, 0
         for glyph in glyph_clusters(paragraph):
             width = advance(glyph)
             if row and used + width > available:
@@ -145,8 +148,26 @@ class _Glyph:
     item: int | None
 
 
-class _StaggeredText:
+class _StaggeredText(ABC):
     """Lay out the glyphs once, reserving room for their largest pose."""
+
+    tag: str
+    period: float
+    phase_step: float
+    weight: int
+    lift_ratio: float
+    peak_width: float
+    peak_height: float
+    letter_spacing: float
+    has_shadow: bool
+
+    @staticmethod
+    @abstractmethod
+    def _color(index, theme, color): ...
+
+    @staticmethod
+    @abstractmethod
+    def _pose(phase): ...
 
     def __init__(self, canvas):
         self.canvas = canvas
@@ -303,7 +324,7 @@ class JellyText(_StaggeredText):
 
     @staticmethod
     def _pose(phase):
-        for previous, following in zip(KEYFRAMES, KEYFRAMES[1:]):
+        for previous, following in pairwise(KEYFRAMES):
             if phase <= following[0]:
                 blend = _ease((phase - previous[0]) / (following[0] - previous[0]))
                 return tuple(start + (end - start) * blend for start, end in zip(previous[1:], following[1:]))

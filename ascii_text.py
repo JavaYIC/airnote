@@ -1,15 +1,14 @@
 """Draw the animated ASCII text style in an existing Tk desktop canvas."""
 
+import tkinter.font as tkfont
 from dataclasses import dataclass
 from math import atan2, exp, pi, sin, tau
 from time import monotonic
-import tkinter.font as tkfont
 
 from ascii_raster import AsciiRaster
 from glyph_bitmap import text_mask
 from raster_surface import RasterFrame
 from text_effects import _wrapped_rows
-
 
 FRAME_MS = 34
 MAX_SAMPLE_PIXELS = 1_800_000

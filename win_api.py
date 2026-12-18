@@ -1,10 +1,10 @@
 """Windows foreground detection, monitor geometry and overlay behavior."""
 import ctypes
-from ctypes import wintypes
 import os
 import queue
 import struct
 import threading
+from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -137,12 +137,13 @@ def enable_dpi_awareness():
 
 
 def open_instance_mutex():
+    # Keep the shared instance identity through upgrades from DeskHint and AirNote.
     handle = kernel32.CreateMutexW(None, False, "Local\\DeskHint.Desktop.v1")
     already_running = ctypes.get_last_error() == 183
     return handle, already_running
 
 
-def application(hwnd):
+def application(hwnd, *, include_title=True):
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     if not pid.value or pid.value == os.getpid():
@@ -155,17 +156,20 @@ def application(hwnd):
         path = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
             return None
-        length = user32.GetWindowTextLengthW(hwnd)
-        title = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, title, length + 1)
+        title = ""
+        if include_title:
+            # Only the opt-in application picker needs a short window title.
+            buffer = ctypes.create_unicode_buffer(128)
+            user32.GetWindowTextW(hwnd, buffer, len(buffer))
+            title = buffer.value.encode("utf-8", "replace").decode("utf-8")
         return {"process": os.path.basename(path.value).casefold(), "path": path.value,
-                "title": title.value, "pid": pid.value}
+                "title": title, "pid": pid.value}
     finally:
         kernel32.CloseHandle(handle)
 
 
 def foreground():
-    return application(user32.GetForegroundWindow())
+    return application(user32.GetForegroundWindow(), include_title=False)
 
 
 def running_apps():
@@ -243,6 +247,12 @@ def clamp_window(widget, x, y, width, height, *, margin=0, anchored=False):
         target = wintypes.RECT(x, y, x + width, y + height)
         monitor = user32.MonitorFromRect(ctypes.byref(target), MONITOR_DEFAULTTONEAREST)
         left, top, right, bottom = _work_area(monitor) if monitor else work_area(widget)
+    return clamp_to_area((left, top, right, bottom), x, y, width, height, margin=margin)
+
+
+def clamp_to_area(area, x, y, width, height, *, margin=0):
+    """Fit a window to a previously chosen monitor, even if its dimensions change."""
+    left, top, right, bottom = area
     x = max(left + margin, min(x, right - width - margin))
     y = max(top + margin, min(y, bottom - height - margin))
     return x, y
@@ -262,6 +272,36 @@ def window_position(widget):
     if user32.GetWindowRect(_window_handle(widget), ctypes.byref(bounds)):
         return bounds.left, bounds.top
     return widget.winfo_x(), widget.winfo_y()
+
+
+def anchor_position(widget):
+    """Combine native frame position with Tk offsets after a cross-DPI move."""
+    owner = widget.winfo_toplevel()
+    x, y = window_position(owner)
+    return (x + widget.winfo_rootx() - owner.winfo_rootx(),
+            y + widget.winfo_rooty() - owner.winfo_rooty())
+
+
+def show_popup(window, x, y, focus, on_blur):
+    """Place before showing. Windows may deliver an old FocusOut before Map."""
+    def mapped(event):
+        if event.widget is window:
+            window.bind("<FocusOut>", on_blur)
+
+    window.bind("<Map>", mapped, add="+")
+    window.update_idletasks()
+    place_window(window, x, y)
+    window.deiconify()
+    window.update_idletasks()
+    place_window(window, x, y)
+    make_overlay(window, activate=True)
+    focus.focus_force()
+
+
+def popup_has_focus(window):
+    """Tk's native combobox list has no Python widget for focus_get()."""
+    focused = str(window.tk.call("focus", "-displayof", window))
+    return bool(focused) and str(window.tk.call("winfo", "toplevel", focused)) == str(window)
 
 
 def prepare_settings_frame(widget):
@@ -367,8 +407,8 @@ class VisibilityControl:
         self.registered = False
         self.edit_registered = False
         self.thread_id = None
-        self.messages = queue.SimpleQueue()
-        self.edit_messages = queue.SimpleQueue()
+        self.messages: queue.SimpleQueue[bool] = queue.SimpleQueue()
+        self.edit_messages: queue.SimpleQueue[bool] = queue.SimpleQueue()
         self.ready = threading.Event()
         self.thread = threading.Thread(target=self.listen, daemon=True)
         self.thread.start()
