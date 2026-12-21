@@ -136,6 +136,17 @@ class InlineTextEditing(ABC):
     def focus_editor(self):
         self.editor.focus_force()
 
+    def apply_editor_palette(self, theme):
+        # A color-keyed Text passes every gap between letters to the window below.
+        self.editor.configure(bg=theme["input"], fg=theme["text"], insertbackground=theme["text"],
+                              highlightbackground=theme["input_border"], highlightcolor=theme["focus"],
+                              selectbackground=theme["selected"], selectforeground=theme["selection_text"])
+
+    def select_inline_text(self, _event):
+        self.editor.tag_add("sel", "1.0", "end-1c")
+        self.editor.mark_set("insert", "end-1c")
+        return "break"
+
     def preview_edit_size(self, _event=None):
         self.measure_inline_text()
 
@@ -148,9 +159,12 @@ class InlineTextEditing(ABC):
         self.drag: tuple[int, int, int, int] | None = None
         self.wheel_remainder = 0
         self.editor = tk.Text(self.root, width=1, height=1, wrap="word", undo=True,
-                              font=self.content.font, padx=4, pady=2, borderwidth=0, highlightthickness=0,
+                              font=self.content.font, padx=4, pady=2, borderwidth=0, highlightthickness=1,
                               insertwidth=2, exportselection=False)
         self.effect_tags = set()
+        self.editor.bind("<ButtonPress-1>", lambda _: self.focus_editor(), add="+")
+        for key in ("a", "A"):
+            self.editor.bind(f"<Control-{key}>", self.select_inline_text)
         self.editor.bind("<<Modified>>", self.inline_text_modified)
         self.editor.bind("<Control-Return>", self.save_shortcut)
         self.editor.bind("<Control-s>", self.save_shortcut)
@@ -230,6 +244,7 @@ class InlineTextEditing(ABC):
         self.editor.edit_reset()
         self.editor.edit_modified(False)
         self.editor.pack(fill="both", expand=True, padx=(0, self.content.right_padding(4) - 4))
+        self.root.attributes("-alpha", 1.0)
         self.apply_palette(self.theme)
         self.preview_inline_effect()
         self.measure_inline_text()
@@ -293,6 +308,7 @@ class InlineTextEditing(ABC):
         font = self.content.font
         if (font.cget("weight"), font.cget("slant")) != (weight, slant):
             font.configure(weight=weight, slant=slant)
+        color = self.edit_color
         if effect == "jelly":
             offset = hue = 0
             for glyph in glyph_clusters(text):
@@ -303,7 +319,6 @@ class InlineTextEditing(ABC):
                     hue += 1
                 offset = end
         else:
-            color = self.edit_color
             if color is None and effect == "comic":
                 color = COMIC_TEXT_INK
             elif color is None and effect == "wave":
@@ -311,6 +326,17 @@ class InlineTextEditing(ABC):
             if color is not None:
                 tag = self.preview_color_tag(color)
                 self.editor.tag_add(tag, "1.0", "end-1c")
+        # Keep custom light/dark ink legible without changing the saved color.
+        bg, caret = self.visual_theme["input"], self.visual_theme["text"]
+        if effect == "jelly":
+            bg, caret = "#171717", "#ffffff"
+        elif color is not None:
+            red, green, blue = self.editor.winfo_rgb(color)
+            if (.2126 * red + .7152 * green + .0722 * blue) / 65535 > .46:
+                bg, caret = "#111111", "#ffffff"
+            else:
+                bg, caret = "#ffffff", "#171717"
+        self.editor.configure(bg=bg, insertbackground=caret)
         self.editor.tag_raise("sel")
 
     def preview_color_tag(self, color):
@@ -338,6 +364,8 @@ class InlineTextEditing(ABC):
                 self.resize_overlay()
             return
         self.content_height = self.content.render(text, plain=True)
+        self.content.fitted_width = min(width, max(168, self.content.fitted_width + 12))
+        self.content_height = min(self.max_content, max(40, self.content_height + 4))
         # Empty content normally collapses to the gear's hit box. While
         # editing, leave room for the caret, IME composition and the first line.
         if not text.strip():

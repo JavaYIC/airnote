@@ -77,9 +77,8 @@ class TextBlock(InlineTextEditing):
     def apply_palette(self, theme):
         self.theme = self.visual_theme = theme
         self.content.set_theme(theme)
-        self.editor.configure(bg=TEXT_KEY, fg=theme["text"], insertbackground=theme["text"],
-                              selectbackground=theme["selected"], selectforeground=theme["selection_text"])
-        self.root.attributes("-alpha", self.config["opacity"])
+        self.apply_editor_palette(theme)
+        self.root.attributes("-alpha", 1.0 if self.editing else self.config["opacity"])
         if self.format_bar is not None:
             self.format_bar.apply_theme(theme)
 
@@ -201,6 +200,7 @@ class TextBlock(InlineTextEditing):
         if not saved:
             self.position = self.edit_original_position
         self.end_inline_text()
+        self.root.attributes("-alpha", self.config["opacity"])
         self.content.pack(fill="both", expand=True)
         self.render_saved()
         win_api.make_overlay(self.root, topmost=self.topmost)
@@ -210,7 +210,7 @@ class TextBlock(InlineTextEditing):
             win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
 
     def set_opacity(self, opacity):
-        if self.collection.update(self.key, opacity=opacity):
+        if self.collection.update(self.key, opacity=opacity) and not self.editing:
             self.root.attributes("-alpha", opacity)
             self.content.resume_effect()
 

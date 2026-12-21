@@ -82,6 +82,7 @@ class TrayIcon:
         self.taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
         self.class_registered = self.added = self.version4 = False
         self.activate_pending = self.menu_pending = False
+        self.menu_point = None
         self.next_add = 0.0
         # Keep the callback alive until the hidden window has been destroyed.
         self.procedure = WNDPROC(self.window_proc)
@@ -154,6 +155,11 @@ class TrayIcon:
             if event in selection:
                 self.activate_pending = True
             elif event == (WM_CONTEXTMENU if self.version4 else WM_RBUTTONUP):
+                # The v4 callback already carries the anchor in screen coordinates.
+                # Avoid a synchronous round-trip to Explorer on the Tk thread.
+                self.menu_point = None
+                if self.version4 and (wparam & 0xffffffff) not in (0, 0xffffffff):
+                    self.menu_point = (ctypes.c_short(wparam).value, ctypes.c_short(wparam >> 16).value)
                 self.menu_pending = True
             return 0
         return user32.DefWindowProcW(hwnd, message, wparam, lparam)
@@ -164,14 +170,12 @@ class TrayIcon:
         activate, menu = self.activate_pending, self.menu_pending
         self.activate_pending = self.menu_pending = False
         if menu:
-            bounds = self.icon_rect()
-            if bounds:
-                left, top, right, bottom = bounds
-                self.on_menu((left + right) // 2, (top + bottom) // 2)
-            else:
+            point, self.menu_point = self.menu_point, None
+            if point is None:
                 cursor = wintypes.POINT()
                 user32.GetCursorPos(ctypes.byref(cursor))
-                self.on_menu(cursor.x, cursor.y)
+                point = cursor.x, cursor.y
+            self.on_menu(*point)
         elif activate:
             self.on_activate()
 

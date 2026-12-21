@@ -214,6 +214,7 @@ class RasterSurface:
         self.owner = canvas.winfo_toplevel()
         self.layer = RasterLayer(canvas)
         self.frames: Sequence[RasterFrame] = ()
+        self.hit_width = 0
         self.job = None
         self.fallback_item = self.fallback_photo = None
         self.owner_binding = self.owner.bind("<Configure>", self._owner_moved, add="+")
@@ -222,9 +223,10 @@ class RasterSurface:
         canvas.bind("<Destroy>", self._destroy, add="+")
         canvas.configure(yscrollcommand=self._viewport_changed)
 
-    def present(self, frames=None):
+    def present(self, frames=None, *, hit_width=0):
         if frames is not None:
             self.frames = frames
+            self.hit_width = hit_width
         if self.job is None and self.frames and self.canvas.winfo_ismapped():
             self.job = self.canvas.after_idle(self._paint)
 
@@ -237,6 +239,7 @@ class RasterSurface:
     def clear(self):
         self.hide()
         self.frames = ()
+        self.hit_width = 0
         self._delete_fallback()
 
     def _delete_fallback(self):
@@ -272,7 +275,14 @@ class RasterSurface:
                 image.alpha_composite(tile.frame, (tile.x - left, tile.y - top))
 
         opacity = float(self.owner.attributes("-alpha"))
-        if self.layer.paint(image, self.canvas.winfo_rootx(), self.canvas.winfo_rooty(), opacity=opacity):
+        native = image
+        if self.hit_width:
+            # Windows ignores alpha-zero pixels. Alpha 1 survives even at 55%
+            # opacity. Keep the gear gutter and all ordinary notes click-through.
+            native = Image.new("RGBA", image.size)
+            native.paste((128, 128, 128, 1), (0, 0, min(width, self.hit_width), height))
+            native.alpha_composite(image)
+        if self.layer.paint(native, self.canvas.winfo_rootx(), self.canvas.winfo_rooty(), opacity=opacity):
             self._delete_fallback()
             return
 

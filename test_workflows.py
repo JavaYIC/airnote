@@ -5,36 +5,35 @@ import tkinter as tk
 import unittest
 from contextlib import ExitStack
 from ctypes import wintypes
-from math import cos, radians, sin
 from pathlib import Path
 from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import app
-from book_clock import book_clock
+from book_clock import CLOCK_PALETTES, book_clock
 from color_picker import PRESET_COLORS, ColorPicker
 from hover_gear import HOLD_SECONDS, WM_CAPTURECHANGED, WM_MOUSEMOVE, GearPress
 from model import initial_config, load_config, new_text_block, save_config
-from pomodoro_dial import dial_limit, dial_minutes
+from pomodoro_dial import fader_limit, fader_minutes
 from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL
 from settings import ApplicationPicker
 from test_ui import descendants, require
 from themes import THEMES
-from tray import TrayIcon
+from tray import WM_CONTEXTMENU, TrayIcon
 
 
-class DialGeometry(unittest.TestCase):
-    def test_full_sweep_and_dead_zone(self):
-        for n in range(1, 1441):
-            limit = ((n + 59) // 60) * 60
-            self.assertEqual(dial_limit(n), limit)
-            angle = radians((n / limit - .5) * 288)
-            x, y = 84 + 77 * sin(angle), 84 - 77 * cos(angle)
-            self.assertEqual(dial_minutes(x, y, limit, n), n)
-        self.assertEqual(dial_minutes(84, 84, 60, 22), 22)
-        self.assertEqual(dial_minutes(84, 161, 60, 60), 60)
-        self.assertEqual(dial_minutes(84, 161, 60, 1), 1)
+class FaderGeometry(unittest.TestCase):
+    def test_full_travel_ranges_and_clamped_endpoints(self):
+        for rest in (False, True):
+            for n in range(1, 1441):
+                limit = max(15 if rest else 60, ((n + 14) // 15) * 15)
+                self.assertEqual(fader_limit(n, rest=rest), limit)
+                for width in (300, 338):
+                    x = 65.5 + (width - 162) * (n - 1) / (limit - 1)
+                    self.assertEqual(fader_minutes(x, limit, width), n)
+        self.assertEqual(fader_minutes(-80, 60), 1)
+        self.assertEqual(fader_minutes(390, 1440), 1440)
 
 
 class GearGestures(unittest.TestCase):
@@ -120,6 +119,148 @@ class DesktopFlows(unittest.TestCase):
         target.content.update_gear_at(x + 5, y + 5)
         self.root.update_idletasks()
         return require(target.content.gear)
+
+    def test_pinned_timer_recovers_native_order_without_stealing_focus_or_restarting(self):
+        h = self.start(widget="pomodoro")
+        api = app.win_api
+        owner = api._window_handle(self.root)
+        layer = require(h.content.raster.layer.hwnd)
+        timer = h.timers["pomodoro"]
+        timer.start()
+        deadline = timer._deadline
+        cover = tk.Toplevel(self.root)
+        cover.geometry("400x300+300+120")
+        cover.update()
+        cover.focus_force()
+        flags = api.SWP_NOACTIVATE | api.SWP_NOSIZE | api.SWP_NOMOVE
+        self.assertTrue(api.user32.SetWindowPos(owner, api.HWND_NOTOPMOST, 0, 0, 0, 0, flags))
+        cover.lift()
+        self.root.update_idletasks()
+        self.assertFalse(api.user32.GetWindowLongW(layer, api.GWL_EXSTYLE) & api.WS_EX_TOPMOST)
+        h.poll()
+        self.root.update()
+        for hwnd in (owner, layer):
+            self.assertTrue(api.user32.GetWindowLongW(hwnd, api.GWL_EXSTYLE) & api.WS_EX_TOPMOST)
+        self.assertIs(self.root.focus_get(), cover)
+        self.assertEqual(timer._deadline, deadline)
+        h.toggle_pin()
+        with patch.object(api, "ensure_timer_topmost") as check:
+            h.poll()
+            check.assert_not_called()
+        self.assertFalse(api.user32.GetWindowLongW(layer, api.GWL_EXSTYLE) & api.WS_EX_TOPMOST)
+        h.toggle_pin()
+        h.begin_edit()
+        with patch.object(api, "ensure_timer_topmost") as check:
+            h.poll()
+            check.assert_not_called()
+        h.finish_edit()
+        h.toggle_hidden()
+        with patch.object(api, "ensure_timer_topmost") as check:
+            h.poll()
+            check.assert_not_called()
+
+    def test_clock_detects_stale_topmost_flag_but_respects_other_pinned_windows(self):
+        h = self.start(widget="pomodoro", pomodoro_style="classic")
+        api = app.win_api
+        layer = require(h.content.raster.layer.hwnd)
+        cover = tk.Toplevel(self.root)
+        cover.update()
+        cover_id = cover.winfo_id()
+        with (patch.object(api.user32, "WindowFromPoint", return_value=cover_id) as lookup,
+              patch.object(api, "make_overlay") as repair):
+            h.poll()
+            repair.assert_not_called()  # Other NotePop windows stay in front.
+            with patch.object(api.os, "getpid", return_value=-1):
+                h.poll()
+                repair.assert_called_once_with(self.root, activate=False, topmost=True)
+                repair.reset_mock()
+                cover.attributes("-topmost", True)
+                cover.update()
+                h.poll()
+                repair.assert_not_called()
+                lookup.return_value = layer
+                h.poll()
+                repair.assert_not_called()
+
+    def test_countdown_click_target_includes_empty_space_and_excludes_gear(self):
+        h = self.start(widget="countdown", theme="slate", widget_scale=2, opacity=.55,
+                       timers={"countdown_seconds": 5})
+        c = h.content
+        timer = h.timers["countdown"]
+        layer = c.raster.layer
+        lookup = app.win_api.user32.WindowFromPoint
+        lookup.argtypes = [wintypes.POINT]
+        lookup.restype = wintypes.HWND
+
+        def click_gap():
+            x, y = 5, c.timer_boxes["muted"][1] + 2
+            left, top = c.winfo_rootx(), c.winfo_rooty()
+            self.assertEqual(lookup(wintypes.POINT(left + x, top + y)), layer.hwnd)
+            self.assertNotEqual(lookup(wintypes.POINT(left + c.winfo_width() - 12, top + 12)), layer.hwnd)
+            self.send_layer_input(layer, (WM_LBUTTONDOWN, 1, x | y << 16), (WM_LBUTTONUP, 0, x | y << 16))
+
+        with patch.object(timer, "_clock", return_value=0) as now, patch("app.winsound.MessageBeep"):
+            click_gap()
+            self.assertTrue(timer.running)
+            now.return_value = 1
+            click_gap()
+            self.assertFalse(timer.running)
+            self.assertIn("已暂停", c.itemcget("muted", "text"))
+            now.return_value = 15
+            h.poll()
+            self.root.update()
+            self.assertEqual(h.display_text, "00:04")
+            click_gap()
+            self.assertTrue(timer.running)
+            now.return_value = 19
+            h.poll()
+            self.assertEqual(h.display_text, "00:00")
+            self.assertIn("已结束", c.itemcget("muted", "text"))
+
+    def test_countdown_coverage_changes_with_background_without_changing_theme(self):
+        h = self.start(widget="countdown", theme="slate", widget_scale=2)
+        for light, ink in ((True, "#171717"), (False, "#f5f5f5"), (True, "#171717")):
+            h.next_background_check = 0
+            with patch("app.light_background", return_value=light):
+                h.poll()
+            self.root.update()
+            self.assertEqual(h.content.itemcget("clock", "fill"), ink)
+            self.assertEqual(h.config["theme"], "slate")
+            frame = h.content.raster.frames[1].frame
+            pixels = {rgba: count for count, rgba in frame.getcolors(frame.width * frame.height)}
+            self.assertGreater(pixels[(*bytes.fromhex(ink[1:]), 255)], 500)
+            self.assertTrue(any(1 < alpha < 254 for _, _, _, alpha in pixels))
+        for close in (h.finish_edit, h.save_edit):
+            h.begin_edit()
+            close()
+            self.root.update()
+            self.assertEqual(h.content.itemcget("clock", "fill"), "#171717")
+            self.assertTrue(h.content.raster.layer.visible)
+
+    def test_inline_editor_whitespace_refocuses_and_selects_only_current_note(self):
+        h = self.start(mode="fixed", fallback="待办    提醒", opacity=.7,
+                       text_blocks={"a": new_text_block("日程    安排")})
+        for surface in (h, h.blocks.windows["a"]):
+            surface.begin_edit()
+            self.root.update()
+            editor = surface.editor
+            self.assertNotEqual(editor.cget("background"), app.TEXT_KEY)
+            self.assertAlmostEqual(float(surface.root.attributes("-alpha")), 1)
+            surface.focus_toolbar(None)
+            self.root.update()
+            self.assertIsNot(self.root.focus_get(), editor)
+            for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                editor.event_generate(event, x=editor.winfo_width() // 2, y=editor.winfo_height() // 2)
+            self.root.update()
+            self.assertIs(self.root.focus_get(), editor)
+            editor.event_generate("<Control-a>")
+            self.assertEqual(editor.get("sel.first", "sel.last"), surface.display_text)
+            editor.event_generate("<KeyPress-x>")
+            self.assertEqual(editor.get("1.0", "end-1c"), "x")
+            surface.finish_edit()
+            self.root.update()
+            self.assertAlmostEqual(float(surface.root.attributes("-alpha")), surface.config["opacity"], places=2)
+            self.assertNotEqual(surface.display_text, "x")
 
     def test_gear_drags_only_selected_window_commits_once_then_click_edits(self):
         extra = {**new_text_block("独立"), "position": [240, 290], "text_effect": "wave"}
@@ -479,6 +620,22 @@ class DesktopFlows(unittest.TestCase):
         self.assertTrue(tray.added)
         self.assertIsNotNone(tray.icon_rect())
 
+    def test_tray_context_point_uses_signed_coordinates_without_waiting_for_explorer(self):
+        h = self.start()
+        points = []
+        h.tray = TrayIcon("NotePop Test", app.ICON, h.open_from_tray, lambda x, y: points.append((x, y)))
+        tray = h.tray
+        tray.version4 = True
+        with patch.object(tray, "icon_rect", side_effect=AssertionError("blocking shell query")):
+            for x, y in ((-231, 845), (2580, -167)):
+                wparam = ((y & 0xffff) << 16) | (x & 0xffff)
+                tray.window_proc(tray.hwnd, tray.CALLBACK_MESSAGE, wparam, (tray.ICON_ID << 16) | WM_CONTEXTMENU)
+                self.assertFalse(points)
+                tray.poll()
+                tray.poll()
+                self.assertEqual(points, [(x, y)])
+                points.clear()
+
     def test_layer_failure_keeps_text_gear_and_popup_usable_and_recovers(self):
         with patch("win_api.paint_layered", return_value=False):
             h = self.start(text_effect="wave", fallback="文")
@@ -567,22 +724,103 @@ class DesktopFlows(unittest.TestCase):
         self.assertEqual(app.win_api.window_position(self.root),
                          (right - 4 - h.overlay_width(), bottom - 4 - h.overlay_height()))
 
-    def test_pomodoro_dial_drag_preserves_range_and_defers_hidden_preview(self):
+    def test_dragging_pomodoro_panel_never_repositions_desktop_clock(self):
+        h = self.start(widget="pomodoro")
+        original = h.position
+        for action in ("save", "start", "reset", "cancel", "right_click"):
+            with self.subTest(action=action):
+                h.begin_edit()
+                self.root.update()
+                title = h.dial_editor.title
+                x, y = title.winfo_rootx() + 10, title.winfo_rooty() + 10
+                title.event_generate("<ButtonPress-1>", rootx=x, rooty=y)
+                title.event_generate("<B1-Motion>", rootx=x+90, rooty=y+64)
+                title.event_generate("<ButtonRelease-1>", rootx=x+90, rooty=y+64)
+                self.root.update()
+                self.assertEqual(app.win_api.window_position(self.root), (original[0]+90, original[1]+64))
+                h.timer_fields["focus_seconds"].set("36")
+                if action == "right_click":
+                    h.save_on_right_click(None)
+                elif action == "cancel":
+                    h.cancel_edit()
+                else:
+                    getattr(h, "timer_" + action).invoke()
+                self.root.update()
+                self.assertFalse(h.editing)
+                self.assertEqual(h.position, original)
+                self.assertEqual(app.win_api.window_position(self.root), original)
+                saved = load_config(self.path)
+                self.assertEqual(saved["position"], list(original))
+                self.assertEqual(saved["timers"]["focus_seconds"], 2160)
+
+    def test_pomodoro_tray_panel_drag_does_not_replace_gear_position(self):
+        h = self.start(widget="pomodoro")
+        gear = self.hover_gear(h)
+        layer = require(gear.layer)
+        center = 16 | (16 << 16)
+        with patch("hover_gear.monotonic", return_value=0) as now, \
+                patch.object(app.win_api.user32, "GetAsyncKeyState", return_value=0):
+            self.send_layer_input(layer, (WM_LBUTTONDOWN, 1, center))
+            now.return_value += HOLD_SECONDS + .05
+            self.send_layer_input(layer, (WM_MOUSEMOVE, 1, center+55))
+            self.send_layer_input(layer, (WM_LBUTTONUP, 0, center))
+        self.assertEqual(h.position, (375, 160))
+        h.begin_edit(pomodoro=True)
+        self.root.update()
+        h.drag_start(SimpleNamespace(x_root=400, y_root=180))
+        h.drag_move(SimpleNamespace(x_root=550, y_root=290))
+        h.drag_end(None)
+        h.dial_editor.look.invoke()
+        h.dial_editor.colors["pine"].invoke()
+        h.dial_editor.done.invoke()
+        h.timer_save.invoke()
+        self.root.update()
+        self.assertEqual(app.win_api.window_position(self.root), (375, 160))
+        saved = load_config(self.path)
+        self.assertEqual((saved["position"], saved["pomodoro_color"]), ([375, 160], "pine"))
+
+    def test_pomodoro_edge_clamping_and_failed_panel_save_keep_clock_anchor(self):
+        h = self.start(widget="pomodoro", widget_scale=1)
+        _, top, right, _ = app.win_api.work_area(self.root)
+        x, y = right - h.overlay_width() - 4, top + 80
+        h.fit_monitor(x, y)
+        self.assertTrue(h.save_position((x, y)))
+        h.save_wheel_scale(2)
+        self.root.update()
+        self.assertLess(h.position[0], x)
+        self.assertEqual(load_config(self.path)["position"], [x, y])
+        clock = h.position
+        h.begin_edit()
+        self.root.update()
+        h.drag_start(SimpleNamespace(x_root=x, y_root=y))
+        h.drag_move(SimpleNamespace(x_root=x-240, y_root=y+80))
+        h.drag_end(None)
+        panel = h.position
+        with patch("app.save_config", side_effect=OSError("磁盘写入失败")):
+            h.timer_save.invoke()
+        self.assertTrue(h.editing)
+        self.assertEqual(h.position, panel)
+        h.timer_save.invoke()
+        self.root.update()
+        self.assertEqual(app.win_api.window_position(self.root), clock)
+        self.assertEqual(load_config(self.path)["position"], [x, y])
+
+    def test_pomodoro_fader_drag_preserves_range_and_defers_hidden_preview(self):
         h = self.start(widget="pomodoro", theme="slate", timers={"focus_seconds": 4500,
                                                                  "short_break_seconds": 600})
         h.begin_edit()
         self.root.update()
         ui = h.dial_editor
-        dial = ui.dials["focus_seconds"]
-        self.assertEqual(dial.entry.get(), "75")
+        fader = ui.faders["focus_seconds"]
+        self.assertEqual(fader.entry.get(), "75")
         with patch("app.book_clock", wraps=book_clock) as render:
-            dial.event_generate("<ButtonPress-1>", x=84, y=7)
-            self.assertEqual(dial.entry.get(), "60")
-            dial.event_generate("<B1-Motion>", x=161, y=84)
-            self.assertEqual(dial.entry.get(), "98")  # The drag keeps its 120-minute range.
-            dial.event_generate("<ButtonRelease-1>", x=84, y=7)
+            fader.event_generate("<ButtonPress-1>", x=206, y=31)
+            self.assertEqual(fader.entry.get(), "60")
+            fader.event_generate("<B1-Motion>", x=241, y=31)
+            self.assertEqual(fader.entry.get(), "75")  # Dragging keeps the original range.
+            fader.event_generate("<ButtonRelease-1>", x=206, y=31)
             self.assertFalse(ui.dragging)
-            self.assertEqual(dial.entry.get(), "60")
+            self.assertEqual(fader.entry.get(), "60")
             self.assertEqual(h.timer_entries["short_break_seconds"].get(), "10")
             render.assert_not_called()
         ui.look.invoke()
@@ -594,21 +832,21 @@ class DesktopFlows(unittest.TestCase):
         self.assertEqual(load_config(self.path)["timers"]["focus_seconds"], 3600)
         self.assertFalse(h.timers["pomodoro"].started)
 
-    def test_pomodoro_dial_keyboard_wheel_and_invalid_values(self):
+    def test_pomodoro_fader_keyboard_wheel_and_invalid_values(self):
         h = self.start(widget="pomodoro", widget_scale=1)
         h.begin_edit()
         self.root.update()
-        dial = h.dial_editor.dials["focus_seconds"]
-        field = dial.entry
+        fader = h.dial_editor.faders["focus_seconds"]
+        field = fader.entry
         field.event_generate("<ButtonPress-1>", x=24, y=20)
         field.event_generate("<ButtonRelease-1>", x=24, y=20)
         field.event_generate("<KeyPress-9>")
         self.assertEqual(field.get(), "9")
         field.event_generate("<Up>", state=1)
         self.assertEqual(field.get(), "14")
-        dial.event_generate("<MouseWheel>", delta=-60)
+        fader.event_generate("<MouseWheel>", delta=-60)
         self.assertEqual(field.get(), "14")
-        dial.event_generate("<MouseWheel>", delta=-60)
+        fader.event_generate("<MouseWheel>", delta=-60)
         self.assertEqual(field.get(), "13")
         field.event_generate("<MouseWheel>", state=4, delta=120)
         self.assertEqual((field.get(), h.edit_scale.get()), ("13", 1.05))
@@ -661,18 +899,20 @@ class DesktopFlows(unittest.TestCase):
             self.assertTrue(ui.appearance)
             self.assertFalse(h.timer_panel.winfo_ismapped())
             self.assertTrue(h.timer_preview.winfo_ismapped())
-            ui.colors["paper"].invoke()
+            ui.colors["tide"].invoke()
             h.pomodoro_picker.buttons[1].invoke()
             h.adjust_size(.15, None)
             self.assertFalse(h.timer_preview["image"])
-            self.assertEqual(ui.palette["mode"], "light")
+            self.assertEqual(ui.palette["mode"], "dark")
+            self.assertEqual(h.timer_preview["fg"], CLOCK_PALETTES["tide"].primary)
             ui.back.event_generate("<Escape>")
             self.root.update()
             self.assertFalse(ui.appearance)
             self.assertEqual((field.get(), h.pomodoro_picker.get(), h.edit_scale.get()), ("40", "书页", 1))
+            self.assertEqual(ui.color_id.get(), "auto")
             self.assertEqual(ui.palette["mode"], "dark")
             ui.look.invoke()
-            ui.colors["paper"].invoke()
+            ui.colors["tide"].invoke()
             h.pomodoro_picker.buttons[1].invoke()
             h.adjust_size(.15, None)
             ui.done.invoke()
@@ -682,22 +922,165 @@ class DesktopFlows(unittest.TestCase):
             self.root.update()
             values = load_config(self.path)
             self.assertEqual((values["theme"], values["pomodoro_style"], values["widget_scale"]),
-                             ("paper", "classic", 1.15) if save else ("slate", "book", 1))
+                             ("slate", "classic", 1.15) if save else ("slate", "book", 1))
+            self.assertEqual(values.get("pomodoro_color"), "tide" if save else None)
+            if save:
+                self.assertEqual(h.content.itemcget("clock", "fill"), CLOCK_PALETTES["tide"].primary)
             self.assertFalse(ui.active)
             self.assertIsNone(ui.shadow)
+
+    def test_clock_colors_preview_and_persist_without_recoloring_other_widgets(self):
+        h = self.start(widget="pomodoro", theme="paper", pomodoro_style="book")
+        ui = h.dial_editor
+        h.begin_edit()
+        ui.look.invoke()
+        self.root.update()
+        for key, inks in CLOCK_PALETTES.items():
+            ui.colors[key].event_generate("<Enter>")
+            self.assertEqual(ui.color_id.get(), "auto")
+            self.assertEqual(h.timer_preview_key[-1], inks)
+            ui.colors[key].event_generate("<Leave>")
+            self.assertIsNone(h.timer_preview_key[-1])
+        ui.colors["lagoon"].invoke()
+        ui.done.invoke()
+        h.timer_save.invoke()
+        self.root.update()
+        saved = load_config(self.path)
+        self.assertEqual((saved["theme"], saved["pomodoro_color"]), ("paper", "lagoon"))
+        palette = CLOCK_PALETTES["lagoon"]
+        for phase in ("focus", "short_break", "long_break"):
+            timer = h.timers["pomodoro"]
+            timer.phase = phase
+            timer.reset()
+            h.refresh_note()
+            expected = book_clock(h.display_text, phase, scale=1, dark=False, palette=palette)
+            self.assertEqual(h.content.raster.frames[0].frame.tobytes(), expected.tobytes())
+        h.change_widget("countdown")
+        self.assertEqual(h.content.itemcget("clock", "fill"), h.theme["text"])
+        h.begin_edit(pomodoro=True)
+        ui.look.invoke()
+        self.assertEqual(ui.color_id.get(), "lagoon")
+        ui.colors["auto"].invoke()
+        ui.done.invoke()
+        h.timer_save.invoke()
+        self.assertEqual(h.pomodoro_color, "auto")
+
+    def test_mixer_tracks_independent_rest_and_updates_duration_without_rendering_hidden_art(self):
+        h = self.start(widget="pomodoro", timers={})
+        h.begin_edit()
+        self.root.update()
+        ui = h.dial_editor
+        rest = ui.faders["short_break_seconds"]
+        with patch("app.book_clock", wraps=book_clock) as render:
+            rest.event_generate("<ButtonPress-1>", x=241, y=31)
+            self.assertTrue(ui.dragging)
+            self.assertEqual(rest.entry.get(), "15")
+            rest.event_generate("<B1-Motion>", x=-30, y=30)
+            self.assertEqual(rest.entry.get(), "1")
+            rest.event_generate("<ButtonRelease-1>", x=154, y=31)
+            self.assertEqual(rest.entry.get(), "8")
+            self.assertFalse(ui.dragging)
+            self.assertEqual(ui.faders["focus_seconds"].entry.get(), "25")
+            rest.event_generate("<MouseWheel>", delta=120)
+            self.assertEqual(rest.entry.get(), "9")
+            ui.options["自动休息"].invoke()
+            ui.options["长休"].invoke()
+            render.assert_not_called()
+        h.timer_save.invoke()
+        timer = load_config(self.path)["timers"]
+        self.assertEqual(timer["short_break_seconds"], 540)
+        self.assertTrue(timer["long_break_enabled"])
+        self.assertFalse(timer["auto_start_break"])
+
+    def test_mixer_sound_page_cancel_done_and_long_name_do_not_change_running_timer(self):
+        h = self.start(widget="pomodoro", timers={})
+        ui = h.dial_editor
+        timer = h.timers["pomodoro"]
+        original = h.position
+        path = str(self.path.with_name("一段非常长的铃声" * 10 + ".mp3"))
+        timer.start()
+        deadline = timer._deadline
+        h.begin_edit()
+        ui.options["长休"].invoke()
+        h.timer_fields["focus_seconds"].set("30")
+        ui.sound_button.invoke()
+        self.root.update()
+        self.assertTrue(ui.sound_page.winfo_ismapped())
+        self.assertFalse(ui.body.winfo_ismapped())
+        self.assertIs(self.root.focus_get(), ui.browse)
+        with patch("pomodoro_panel.filedialog.askopenfilename", return_value=path):
+            ui.browse.invoke()
+        self.assertTrue(ui.sound_name.cget("text").endswith("….mp3"))
+        self.assertLessEqual(ui.sound_name.winfo_reqwidth(), ui.sound_name.winfo_width())
+        ui.browse.event_generate("<Escape>")
+        self.root.update()
+        self.assertFalse(ui.sound_path)
+        self.assertTrue(ui.rule.winfo_ismapped())
+        self.assertEqual(ui.faders["focus_seconds"].entry.get(), "30")
+        self.assertIs(self.root.focus_get(), ui.sound_button)
+        ui.sound_file.invoke()
+        ui.set_sound(path)
+        ui.sound_done.invoke()
+        self.root.update()
+        self.assertTrue(ui.sound_file.cget("text").endswith("….mp3"))
+        self.assertNotIn("pomodoro_mp3", load_config(self.path))
+        ui.sound_button.invoke()
+        ui.reset_sound.invoke()
+        ui.back.invoke()
+        self.assertEqual(ui.sound_path, path)
+        ui.look.invoke()
+        ui.back.invoke()
+        h.timer_save.invoke()
+        self.root.update()
+        self.assertEqual(load_config(self.path)["pomodoro_mp3"], path)
+        self.assertEqual(h.position, original)
+        self.assertEqual(timer._deadline, deadline)
+
+    def test_mp3_draft_restore_and_alarm_does_not_change_countdown(self):
+        h = self.start(widget="pomodoro")
+        ui = h.dial_editor
+        path = str(self.path.with_name("我的 铃声.MP3"))
+        h.begin_edit()
+        with patch("pomodoro_panel.filedialog.askopenfilename", return_value=path):
+            ui.browse.invoke()
+        with patch.object(h.ringtone, "play") as play:
+            ui.listen.invoke()
+            play.assert_called_once_with(path, preview=True)
+        ui.cancel.invoke()
+        self.assertNotIn("pomodoro_mp3", load_config(self.path))
+        h.begin_edit()
+        self.assertFalse(ui.sound_path)
+        ui.set_sound(path)
+        h.timer_save.invoke()
+        self.assertEqual(load_config(self.path)["pomodoro_mp3"], path)
+        with patch.object(h.ringtone, "play") as play, patch("app.winsound.MessageBeep") as beep:
+            h.poll_ringtone("countdown", None)
+            beep.assert_called_once()
+            play.assert_not_called()
+            for phase in ("focus", "short_break", "long_break"):
+                h.poll_ringtone(None, phase)
+                play.assert_called_once_with(path)
+                play.reset_mock()
+            with patch.object(h.ringtone, "poll", return_value=(False, True)):
+                h.poll_ringtone(None, None)
+                self.assertEqual(beep.call_count, 2)
+        h.begin_edit()
+        ui.reset_sound.invoke()
+        h.timer_save.invoke()
+        self.assertNotIn("pomodoro_mp3", load_config(self.path))
 
     def test_pomodoro_long_break_reflow_steppers_and_visibility(self):
         h = self.start(widget="pomodoro", timers={})
         h.begin_edit()
         self.root.update()
         ui = h.dial_editor
-        toggle = ui.options["启用长休"][1]
+        toggle = ui.options["长休"]
         length = h.timer_entries["long_break_seconds"]
-        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (398, 337))
+        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (380, 364))
         self.assertFalse(length.winfo_ismapped())
         toggle.invoke()
         self.root.update()
-        self.assertEqual(self.root.winfo_height(), 381)
+        self.assertEqual(self.root.winfo_height(), 408)
         self.assertTrue(length.winfo_ismapped())
         self.assertIsInstance(length, ttk.Spinbox)
         h.timer_fields["long_break_seconds"].set("１５")
@@ -717,7 +1100,7 @@ class DesktopFlows(unittest.TestCase):
         self.root.update()
         self.assertFalse(length.winfo_ismapped())
         self.assertTrue(length.instate(["disabled"]))
-        self.assertEqual(self.root.winfo_height(), 337)
+        self.assertEqual(self.root.winfo_height(), 364)
         toggle.invoke()
         h.timer_save.invoke()
         self.assertEqual(load_config(self.path)["timers"]["long_break_seconds"], 960)
@@ -736,7 +1119,9 @@ class DesktopFlows(unittest.TestCase):
             timer.start()
             for save in (False, True):
                 h.begin_edit()
+                h.dial_editor.look.invoke()
                 self.root.update()
+                self.assertTrue(h.pomodoro_picker.winfo_ismapped())
                 self.assertEqual(h.pomodoro_picker.get(), "经典")
                 self.assertFalse(h.timer_preview["image"])
                 h.pomodoro_picker.current(h.pomodoro_styles.index("book"))
@@ -749,6 +1134,7 @@ class DesktopFlows(unittest.TestCase):
                 h.timer_fields["focus_seconds"].set("1440")
                 self.assertEqual(h.timer_preview["text"], "24:00:00")
                 self.assertTrue(h.timer_preview["image"])
+                h.dial_editor.done.invoke()
                 clock.return_value += 20
                 if save:
                     h.timer_save.invoke()
@@ -758,13 +1144,18 @@ class DesktopFlows(unittest.TestCase):
                 self.assertEqual(load_config(self.path)["pomodoro_style"], "book" if save else "classic")
                 self.assertTrue(timer.running)
                 self.assertEqual(h.display_text, "24:20" if save else "24:40")
-                self.assertEqual(h.content.raster.layer.visible, save)
+                self.assertTrue(h.content.raster.layer.visible)
+                self.assertEqual(len(h.content.raster.frames), 1 if save else 3)
+                self.assertEqual(bool(h.content.find_withtag("book_hint")), save)
             h.begin_edit()
+            h.dial_editor.look.invoke()
             h.pomodoro_picker.current(h.pomodoro_styles.index("classic"))
+            h.dial_editor.done.invoke()
             h.timer_save.invoke()
             self.root.update()
             self.assertEqual(h.content.itemcget("clock", "text"), "24:20")
-            self.assertFalse(h.content.raster.frames)
+            self.assertEqual(len(h.content.raster.frames), 3)
+            self.assertFalse(h.content.find_withtag("book_hint"))
             self.assertEqual(load_config(self.path)["pomodoro_style"], "classic")
 
     def test_book_clock_scale_theme_visibility_fallback_and_switch_to_countdown(self):
@@ -803,7 +1194,9 @@ class DesktopFlows(unittest.TestCase):
         self.assertEqual(load_config(self.path)["pomodoro_style"], "future")
         h.change_widget("countdown")
         self.root.update()
-        self.assertFalse(layer.visible)
+        self.assertTrue(layer.visible)
+        self.assertFalse(canvas.find_withtag("book_hint"))
+        self.assertEqual(len(canvas.raster.frames), 3)
         self.assertEqual(canvas.itemcget("clock", "text"), h.display_text)
         h.begin_edit()
         self.root.update()
@@ -829,6 +1222,71 @@ class DesktopFlows(unittest.TestCase):
         self.root.update()
         self.assertEqual(main.input.layers, {main, block})
         self.assertFalse(h.timers["pomodoro"].started)
+
+    def test_warm_dials_reuse_controls_without_reusing_drafts_or_drawing_hidden_preview(self):
+        h = self.start(widget="countdown", timers={"focus_seconds": 2100, "short_break_seconds": 420})
+        original = self.path.read_bytes()
+        self.root.after_cancel(h.dial_warmup)
+        h.warm_dials()
+        self.root.after_cancel(h.dial_warmup)
+        h.warm_dials(controls=True)
+        self.root.update()
+        ui = h.dial_editor
+        field = ui.entries["focus_seconds"]
+        self.assertFalse(field.winfo_viewable())
+        self.assertFalse(h.timer_entries)
+        self.assertFalse(h.editing)
+        with patch("app.book_clock", wraps=book_clock) as render, patch("pomodoro_panel.MinuteFader") as create:
+            h.begin_edit(pomodoro=True)
+            self.root.update()
+            self.assertEqual(self.root.focus_get(), field)
+            self.assertEqual(field.get(), "35")
+            render.assert_not_called()
+            create.assert_not_called()
+            ui.look.invoke()
+            self.root.update()
+            self.assertTrue(h.timer_preview["image"])
+        ui.done.invoke()
+        h.timer_fields["focus_seconds"].set("0")
+        h.timer_save.invoke()
+        self.assertTrue(field.instate(["invalid"]))
+        ui.faders["focus_seconds"].wheel_remainder = 60
+        h.cancel_edit()
+        h.begin_edit()
+        self.root.update()
+        self.assertEqual(set(h.timer_entries), {"minutes", "seconds"})
+        self.assertFalse(field.winfo_viewable())
+        h.cancel_edit()
+        h.begin_edit(pomodoro=True)
+        self.root.update()
+        self.assertIs(field, h.timer_entries["focus_seconds"])
+        self.assertEqual((field.get(), h.timer_fields["short_break_seconds"].get()), ("35", "7"))
+        self.assertTrue(field.instate(["!invalid"]))
+        self.assertEqual(ui.faders["focus_seconds"].wheel_remainder, 0)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_tray_paints_clock_before_disk_write_and_rolls_back_on_failure(self):
+        h = self.start(widget="text", mode="fixed", fallback="原便签", pomodoro_style="book")
+        old = self.path.read_bytes()
+        position = h.position
+
+        def failed_write(*args, **kwargs):
+            self.assertEqual(h.config["widget"], "text")
+            self.assertTrue(h.content.raster.layer.visible)
+            self.assertEqual(h.display_text, "25:00")
+            raise OSError("写入失败")
+
+        for hidden in (False, True):
+            if hidden:
+                h.toggle_hidden()
+            with patch("app.save_config", side_effect=failed_write), patch("app.messagebox.showerror") as alert:
+                h.change_widget("pomodoro")
+                self.root.update()
+                alert.assert_called_once()
+            self.assertEqual((h.hidden, h.position, h.widget), (hidden, position, "text"))
+            self.assertEqual(h.display_text, "原便签")
+            self.assertFalse(h.content.raster.layer.visible)
+            self.assertEqual(self.path.read_bytes(), old)
 
     def test_tray_pomodoro_start_pause_and_auto_rest_use_the_saved_minutes(self):
         h = self.start(pomodoro_style="classic", fallback="原便签",
@@ -979,8 +1437,8 @@ class DesktopFlows(unittest.TestCase):
         h.begin_edit(pomodoro=True)
         self.root.update()
         toggles = {w.cget("text"): w for w in descendants(h.timer_panel) if isinstance(w, ttk.Checkbutton)}
-        toggles["专注结束后自动开始休息"].invoke()
-        toggles["启用长休"].invoke()
+        toggles["自动休息"].invoke()
+        toggles["长休"].invoke()
         self.assertTrue(h.timer_entries["long_break_seconds"].instate(["!disabled"]))
         h.timer_fields["long_break_seconds"].set("0")
         h.timer_start.invoke()

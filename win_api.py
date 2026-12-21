@@ -21,6 +21,8 @@ kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWS
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetAncestor.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
 user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
@@ -48,6 +50,7 @@ GWL_EXSTYLE = -20
 GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 WS_THICKFRAME = 0x00040000
+WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
@@ -334,6 +337,39 @@ def make_overlay(widget, *, activate=False, topmost=True):
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
     user32.SetWindowPos(hwnd, HWND_TOPMOST if topmost else HWND_NOTOPMOST, 0, 0, 0, 0,
                         SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED)
+
+
+def ensure_timer_topmost(widget, layer, hit_width):
+    """Repair a pinned clock without activating it or fighting other pinned windows."""
+    owner = _window_handle(widget)
+    if not user32.IsWindowVisible(owner):
+        return
+    pinned = user32.GetWindowLongW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST
+    if pinned and layer:
+        pinned = user32.GetWindowLongW(layer, GWL_EXSTYLE) & WS_EX_TOPMOST
+    if pinned:
+        # The topmost bit can survive a Z-order change. Probe only the solid
+        # hit area, never the transparent gutter where the gear appears.
+        rect = wintypes.RECT()
+        if not layer or not hit_width or not user32.GetWindowRect(layer, ctypes.byref(rect)):
+            return
+        width = min(hit_width, rect.right - rect.left)
+        y = (rect.top + rect.bottom) // 2
+        for x in (width // 2, width // 8, width * 7 // 8):
+            hit = user32.WindowFromPoint(wintypes.POINT(rect.left + x, y))
+            if not hit or hit == layer:
+                continue
+            other = user32.GetAncestor(hit, GA_ROOT)
+            if not other or user32.GetWindowLongW(other, GWL_EXSTYLE) & WS_EX_TOPMOST:
+                continue
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(other, ctypes.byref(pid))
+            if pid.value and pid.value != os.getpid():
+                break
+        else:
+            return
+    # Raising the owner also brings its clock and hover gear along, in order.
+    make_overlay(widget, activate=False, topmost=True)
 
 
 def paint_layered(hwnd, x, y, size, pixels):

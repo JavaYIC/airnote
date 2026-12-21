@@ -25,6 +25,7 @@ POPUP_MS = 200
 # Negative Tk font sizes mean logical pixels. Dialogs use small, body and title.
 FONT_SMALL = ("Microsoft YaHei UI", -12)
 FONT_BODY = ("Microsoft YaHei UI", -14)
+TIMER_FAMILY = "Segoe UI Semibold"
 FONT_TITLE = ("Microsoft YaHei UI", -18)
 FONT_FLOATING = ("Microsoft YaHei UI", -20)
 FONT_TRAY = ("Microsoft YaHei UI", -13)

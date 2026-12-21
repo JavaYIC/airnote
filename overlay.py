@@ -15,10 +15,12 @@ from text_effects import JellyText, WaveText, supports_glyph_effect
 from themes import (
     FONT_BODY,
     FONT_FLOATING,
+    TIMER_FAMILY,
     get_theme,
     normalize_text_effect,
     resolve_font_family,
 )
+from timer_ink import timer_line
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
@@ -76,7 +78,9 @@ class HintList(tk.Canvas):
         self.base_font = FONT_FLOATING if transparent else FONT_BODY
         self.font = tkfont.Font(root=parent, family=self.base_font[0], size=self.base_font[1])
         self.key_font = self.font
-        self.timer_font = tkfont.Font(root=parent, family="Consolas", size=-TIMER_CLOCK_SIZE)
+        self.timer_font = tkfont.Font(root=parent, family=TIMER_FAMILY, size=-TIMER_CLOCK_SIZE)
+        self.timer_boxes = {}
+        self.light_backdrop = True
         self.timer_caption = tkfont.Font(root=parent, family=FONT_BODY[0], size=FONT_BODY[1])
         self.text_scale = 1.0
         self.timer_content = self.timer_layout = None
@@ -129,6 +133,7 @@ class HintList(tk.Canvas):
         self.configure(bg=TEXT_KEY if self.transparent else theme["panel"])
         for tag, role in INK_ROLES.items():
             self.itemconfigure(tag, fill=theme[role])
+        self._apply_clock_ink()
         if self.text_color:
             color = visible_text_color(self.text_color) if self.transparent else self.text_color
             self.itemconfigure("note_ink", fill=color)
@@ -270,6 +275,7 @@ class HintList(tk.Canvas):
         self.text = text
         self.plain = plain
         self.timer_content = self.timer_layout = None
+        self.timer_boxes = {}
         self.clear_effects()
         self.delete("all")
         width = self.layout_width
@@ -316,24 +322,62 @@ class HintList(tk.Canvas):
                 y = max(y + 32, row_bottom + (4 if self.transparent else 7))
         return self.fit(max(min_height, y + padding))
 
-    def render_timer(self, label, clock, hint="", book_phase=None, paused=False):
+    def _apply_clock_ink(self):
+        if self.timer_content is None:
+            return
+        palette, phase = self.timer_content[-2:]
+        if self.transparent and phase == "countdown":
+            ink = get_theme("paper" if self.light_backdrop else "slate")["text"]
+            for tag in ("clock", "key", "muted"):
+                self.itemconfigure(tag, fill=ink)
+        elif palette:
+            self.itemconfigure("clock", fill=palette.primary)
+            self.itemconfigure("key", fill=palette.accent(phase))
+            self.itemconfigure("muted", fill=palette.accent(phase))
+
+    def _present_timer(self):
+        """Keep Tk's layout and fallback, but composite glyph coverage only once."""
+        frames = []
+        for tag, (left, top, right, bottom) in self.timer_boxes.items():
+            font = self.timer_font if tag == "clock" else self.timer_caption
+            try:
+                line = timer_line(self.itemcget(tag, "text"), font.cget("family"),
+                                  abs(int(font.cget("size"))), self.itemcget(tag, "fill"), tag == "clock")
+            except OSError:
+                self.raster.clear()
+                for role in self.timer_boxes:
+                    self.itemconfigure(role, state="normal")
+                return
+            if line.width > right - left + 2:
+                line = line.copy()
+                line.thumbnail((right - left + 2, bottom - top + 4))
+            frames.append(RasterFrame(max(0, left - 1), (top + bottom - line.height) // 2, line))
+        for tag in self.timer_boxes:
+            self.itemconfigure(tag, state="hidden")
+        self.raster.present(frames, hit_width=self.fitted_width - self.right_padding(4))
+
+    def render_timer(self, label, clock, hint="", book_phase=None, paused=False, palette=None, phase=None):
         """Render a stable, transparent timer with a separate tabular clock."""
-        self.timer_content = (label, clock, hint, book_phase, paused)
+        self.timer_content = (label, clock, hint, book_phase, paused, palette, phase)
         if book_phase:
             try:
                 frame = book_clock(clock, book_phase, dark=self.theme["mode"] == "dark",
-                                   scale=self.text_scale, paused=paused)
+                                   scale=self.text_scale, paused=paused, palette=palette)
             except OSError:
                 pass  # If the Windows glyph surface is unavailable, keep the classic clock usable.
             else:
-                return self._render_book(frame, hint)
-        layout = (label, hint, len(clock), self.text_scale, self.layout_width, self.max_height)
+                return self._render_book(frame, hint, palette, phase)
+        layout = (label, hint, len(clock), self.text_scale, self.layout_width, self.max_height, palette, phase,
+                  self.light_backdrop, self.theme["name"])
         if self.timer_layout == layout:
             self.itemconfigure("clock", text=clock)
+            if self.timer_boxes:
+                self._present_timer()
             return min(self.content_height, self.max_height)
         self.timer_layout = layout
         self.clear_effects()
         self.delete("all")
+        self.timer_boxes = {}
         padding = 4 if self.transparent else 16
         available = self.content_right(padding) - padding
         y = 2 if self.transparent else 14
@@ -353,22 +397,30 @@ class HintList(tk.Canvas):
             item = self.create_text(padding, y + 4, text=hint, anchor="nw", width=available,
                                     fill=self.theme["muted"], font=self.timer_caption, tags="muted")
             y = self.bbox(item)[3]
+        self._apply_clock_ink()
+        if self.transparent and not book_phase:
+            self.timer_boxes = {tag: self.bbox(tag) for tag in ("key", "clock", "muted") if self.bbox(tag)}
+            width = max(box[2] for box in self.timer_boxes.values()) + 3
+            height = self.fit(y + padding, ink_width=width)
+            self._present_timer()
+            return height
         return self.fit(y + padding)
 
-    def _render_book(self, frame, hint):
+    def _render_book(self, frame, hint, palette, phase):
         # Leave the gear next to the raised seconds even for a 24-hour timer.
         available = max(1, self.content_right(4))
         if frame.width > available:
             frame.thumbnail((available, frame.height))
-        layout = ("book", frame.size, self.text_scale, self.layout_width, self.max_height)
+        layout = ("book", frame.size, self.text_scale, self.layout_width, self.max_height, palette, phase)
         if self.timer_layout == layout:
             self.itemconfigure("book_hint", text=hint)
-            self.raster.present([RasterFrame(0, 0, frame)])
+            self.raster.present([RasterFrame(0, 0, frame)], hit_width=self.fitted_width - self.right_padding(4))
             return min(self.content_height, self.max_height)
 
         self.timer_layout = layout
         self.clear_effects()
         self.delete("all")
+        self.timer_boxes = {}
         # Measure once before hiding the hover hint so the clock never moves on hover.
         size = max(10, min(16, round(11 * self.text_scale)))
         item = self.create_text(4, frame.height + 1, text=hint, anchor="nw", font=(FONT_BODY[0], -size),
@@ -376,8 +428,10 @@ class HintList(tk.Canvas):
         height = self.bbox(item)[3] + 3
         if self.gear is None or not self.gear.winfo_manager():
             self.itemconfigure(item, state="hidden")
-        self.raster.present([RasterFrame(0, 0, frame)])
-        return self.fit(height, ink_width=frame.width - round(4 * self.text_scale))
+        self._apply_clock_ink()
+        height = self.fit(height, ink_width=frame.width - round(4 * self.text_scale))
+        self.raster.present([RasterFrame(0, 0, frame)], hit_width=self.fitted_width - self.right_padding(4))
+        return height
 
     def fit(self, total, *, ink_width=None):
         if self.gear is not None:

@@ -1,5 +1,6 @@
 """NotePop's 书页 Pomodoro face, with tabular figures and a raised seconds column."""
 from functools import lru_cache
+from typing import NamedTuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
@@ -9,6 +10,35 @@ from glyph_bitmap import text_mask
 # narrow serifs need the same antialiasing as the figures on a clear desktop.
 SCALE = 4
 RESAMPLE = Image.Resampling.LANCZOS
+
+
+class ClockPalette(NamedTuple):
+    name: str
+    primary: str
+    focus: str
+    rest: str
+    light_ink: bool
+
+    def accent(self, phase):
+        return self.focus if phase == "focus" else self.rest
+
+
+# Three inks per face. The wallpaper, not the application's theme, determines
+# whether a light or a dark set of digits will be easiest to read.
+CLOCK_PALETTES = {
+    "espresso": ClockPalette("焦糖", "#41271F", "#B34218", "#10715F", False),
+    "tide": ClockPalette("海盐", "#183D6D", "#006F86", "#974372", False),
+    "berry": ClockPalette("莓果", "#612044", "#BD2656", "#633AB4", False),
+    "pine": ClockPalette("松针", "#124536", "#007358", "#9A5117", False),
+    "apricot": ClockPalette("杏糖", "#FFF1D5", "#FFAE76", "#92E4CB", True),
+    "lagoon": ClockPalette("极光", "#A3F5E4", "#80C9FF", "#FFE09B", True),
+    "lilac": ClockPalette("暮紫", "#DFCAFF", "#FFACD6", "#99E4FF", True),
+    "peach": ClockPalette("蜜桃", "#FFB9AC", "#FFE299", "#B4DEFF", True),
+}
+
+
+def clock_palette(value):
+    return CLOCK_PALETTES.get(value) if isinstance(value, str) else None
 
 
 def _mask(text: str, family: str, size: int, weight: int) -> Image.Image:
@@ -76,11 +106,13 @@ def _caption(text: str) -> Image.Image:
 
 
 def book_clock(clock: str, phase: str, *, dark: bool, scale: float, paused: bool = False,
-               desktop: bool = True) -> Image.Image:
+               desktop: bool = True, palette: ClockPalette | None = None) -> Image.Image:
     """Paint MM′ SS″ or H:MM′ SS″ using only the caller's real timer state."""
     rest = phase != "focus"
     primary = "#FFF2DC" if dark else "#30251C"
     accent = ("#9EDBC1" if dark else "#11654F") if rest else ("#EBC58E" if dark else "#935724")
+    if palette:
+        primary, accent, dark = palette.primary, palette.accent(phase), palette.light_ink
     label = {"focus": "专注", "short_break": "休息", "long_break": "长休"}[phase]
     caption = _ink(_caption("暂停" if paused else label), primary)
     leading, seconds = clock.rsplit(":", 1)

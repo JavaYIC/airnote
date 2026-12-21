@@ -1,65 +1,82 @@
-"""Palette and native ttk controls for the two-dial Pomodoro editor."""
+"""Palette and native ttk controls for the Pomodoro mixer."""
 from PIL import Image, ImageDraw, ImageTk
 
+from book_clock import CLOCK_PALETTES
 from glyph_bitmap import text_mask
 from settings_controls import _layout, _scale_style, _surfaces
 from themes import FONT_BODY, FONT_SMALL, THEMES, mix_color
 
-# Surface, raised surface, preview, focus hand, primary button and its text.
+# Surface, raised surface, preview, keyboard focus, primary button and its text.
 _TONES = {
-    "slate": ("#222325", "#2c2d2f", "#17181a", "#f2b66e", "#f2b66e", "#2a1b0d"),
-    "paper": ("#fbfaf8", "#ffffff", "#f1f2f4", "#ad5418", "#a75017", "#ffffff"),
+    "slate": ("#212320", "#30322f", "#141612", "#ccf67b", "#ccf67b", "#182508"),
+    "paper": ("#f2f4ef", "#ffffff", "#e7ebe1", "#46662c", "#31491e", "#f5ffd8"),
     "iris": ("#24232b", "#34313e", "#1a1921", "#c7bbff", "#cec5fa", "#24202f"),
     "jade": ("#192522", "#253731", "#111c19", "#96d6b8", "#a9ddc5", "#11291e"),
     "sand": ("#fbf9f4", "#fffefb", "#f1eee8", "#8a5220", "#624122", "#ffffff"),
     "rose": ("#fff9f9", "#ffffff", "#f8efef", "#a03552", "#982e49", "#ffffff"),
 }
-SWATCHES = {"slate": "#353538", "paper": "#fafaf9", "iris": "#ab9bf4", "jade": "#77b598",
-            "sand": "#dac7a8", "rose": "#da859a"}
+SWATCHES = {"auto": None, **CLOCK_PALETTES}
 
 
 def dial_palette(theme):
     key = next((k for k, t in THEMES.items() if t["name"] == theme["name"]), "slate")
-    bg, raised, inset, amber, primary, on_primary = _TONES[key]
+    bg, raised, inset, focus, primary, on_primary = _TONES[key]
     dark = theme["mode"] == "dark"
-    ink = "#f3f3f4" if dark else "#202124"
-    mint = "#90c7b3" if dark else "#236b5a"
-    if key == "jade":
-        mint = "#f1c08a"
+    ink = "#f2f4ee" if dark else "#20231e"
+    active = "#d5e5b5" if key == "paper" else mix_color(raised, focus, .055 if dark else .12)
     return {
-        **theme, "bg": bg, "text": ink, "amber": amber, "mint": mint, "primary": primary,
-        "primary_ink": on_primary, "muted": "#b0b1b5" if dark else "#62656a",
-        "border": mix_color(bg, ink, .10), "tick": mix_color(bg, ink, .24),
+        **theme, "bg": bg, "text": ink, "primary": primary,
+        "primary_ink": on_primary, "muted": "#bac0b7" if dark else "#535a4f",
+        "border": mix_color(bg, ink, .10),
         "hover": mix_color(bg, ink, .08), "pressed": mix_color(bg, ink, .13),
-        "core": mix_color(bg, "#ffffff", .018) if dark else "#fefdfb",
-        "raised": raised, "inset": inset,
-        "focus": amber, "accent": amber, "accent_hover": mix_color(amber, ink, .13),
-        "control": mix_color(bg, ink, .2), "off": "#494a4e" if dark else "#d1d2d5",
-        "switch": {"jade": primary, "sand": "#815d38", "rose": "#a0445a"}.get(key, amber),
-        "switch_ink": {"iris": "#2d2537", "jade": "#1a2923"}.get(key, "#2c2114" if dark else "#ffffff"),
+        "raised": raised, "inset": inset, "latched": active,
+        "focus": focus, "accent": focus, "accent_hover": mix_color(focus, ink, .13),
+        "control": mix_color(bg, ink, .2), "off": "#717568" if dark else "#898e84",
+        "focus_led": "#caff78", "rest_led": "#94dfea",
     }
 
 
-def _switch(t, selected, hover, focus):
-    # Four-times sampling keeps the 19 px thumb crisp under system DPI scaling.
-    image = Image.new("RGBA", (164, 108))
+def indicator(root, t, selected):
+    """A recessed, softly lit indicator to the left of each checkbutton label."""
+    image = Image.new("RGBA", (84, 72))
     draw = ImageDraw.Draw(image)
-    rail = t["switch" if selected else "off"]
-    if hover:
-        rail = mix_color(rail, t["text"], .14)
-    if focus:
-        draw.rounded_rectangle((3, 3, 160, 104), 51, outline=t["focus"], width=5)
-    draw.rounded_rectangle((16, 16, 147, 91), 38, fill=rail)
-    x = 80 if selected else 24
-    draw.ellipse((x, 26, x + 59, 86), fill="#00000030")
-    draw.ellipse((x, 24, x + 59, 83), fill=t["switch_ink"] if selected else "#ffffff")
-    return image.resize((41, 27), Image.Resampling.LANCZOS)
+    if selected and t["mode"] == "dark":
+        for radius, alpha in ((34, "0a"), (29, "14"), (23, "24"), (18, "38")):
+            draw.ellipse((36-radius, 36-radius, 36+radius, 36+radius), fill=t["primary"]+alpha)
+    else:
+        draw.ellipse((15, 15, 57, 57), fill="#00000020")
+    draw.ellipse((22, 22, 50, 50), fill=t["primary" if selected else "off"])
+    return ImageTk.PhotoImage(image.resize((21, 18), Image.Resampling.LANCZOS), master=root)
 
 
-def _swatch(t, color, selected, focus):
+def mixer_header(root, t):
+    """A small three-track mark and a separate grille for the idle title bar."""
+    sliders = Image.new("RGBA", (100, 80))
+    draw = ImageDraw.Draw(sliders)
+    for x, y in ((15, 29), (39, 53), (63, 29)):
+        draw.rounded_rectangle((x-2, 10, x+2, 69), 2, fill=t["text"])
+        draw.ellipse((x-8, y-8, x+8, y+8), fill=t["bg"], outline=t["text"], width=5)
+    vents = Image.new("RGB", (220, 64), t["bg"])
+    draw = ImageDraw.Draw(vents)
+    for x in range(10, 220, 20):
+        for y in (10, 30, 50):
+            draw.ellipse((x-4, y, x+4, y+8), fill=mix_color(t["bg"], "#ffffff", .12))
+            draw.ellipse((x-4, y-4, x+4, y+4), fill=mix_color(t["bg"], "#000000", .42))
+    return (ImageTk.PhotoImage(sliders.resize((25, 20), Image.Resampling.LANCZOS), master=root),
+            ImageTk.PhotoImage(vents.resize((55, 16), Image.Resampling.LANCZOS), master=root))
+
+
+def _swatch(t, palette, selected, focus):
     img = Image.new("RGBA", (104, 104))
     draw = ImageDraw.Draw(img)
-    draw.ellipse((14, 14, 89, 89), fill=color, outline=mix_color(color, "#888888", .3), width=3)
+    box = (14, 14, 89, 89)
+    draw.ellipse(box, fill=palette.primary if palette else "#25262B")
+    if palette:
+        draw.pieslice(box, -45, 45, fill=palette.focus)
+        draw.pieslice(box, 45, 135, fill=palette.rest)
+    else:
+        draw.pieslice(box, -45, 135, fill="#FAFAFA")
+    draw.ellipse(box, outline="#88888870", width=3)
     if selected or focus:
         draw.ellipse((2, 2, 101, 101), outline=t["focus" if focus else "text"], width=6)
     return img.resize((26, 26), Image.Resampling.LANCZOS)
@@ -90,41 +107,49 @@ def configure_dial_styles(root, t, png):
     if getattr(root, "_notepop_dial_theme", None) == t:
         return
     style, images, first, plate = _surfaces(root, "Dial", png)
-    bg, ink, amber = t["bg"], t["text"], t["amber"]
+    bg, ink, focus = t["bg"], t["text"], t["focus"]
     main, alt = t["primary"], t["raised"]
-    plate("DialMain.plate", 17, (24, 2), (main, main),
+    plate("DialMain.plate", 8, (24, 2), (main, main),
           active=(mix_color(main, "#ffffff", .09), main), pressed=(mix_color(main, "#000000", .09), main),
           focus=(main, ink))
-    plate("DialAlt.plate", 17, (24, 2), (alt, t["border"]),
-          active=(t["hover"], t["border"]), pressed=(t["pressed"], t["border"]), focus=(alt, amber))
+    plate("DialAlt.plate", 8, (24, 2), (alt, t["border"]),
+          active=(t["hover"], t["border"]), pressed=(t["pressed"], t["border"]), focus=(alt, focus))
     plate("DialTool.plate", 7, (10, 10), None, active=(t["hover"], t["hover"]),
-          pressed=(t["pressed"], t["pressed"]), focus=(bg, amber))
+          pressed=(t["pressed"], t["pressed"]), focus=(bg, focus))
     plate("DialSegment.plate", 7, (14, 10), (t["inset"], t["inset"]),
-          active=(t["hover"], t["hover"]), selected=(alt, t["border"]), focus=(t["inset"], amber),
-          **{"focus selected": (alt, amber)})
+          active=(t["hover"], t["hover"]), selected=(alt, t["border"]), focus=(t["inset"], focus),
+          **{"focus selected": (alt, focus)})
     plate("DialField.plate", 8, (22, 10), (t["inset"], t["border"]),
-          focus=(t["inset"], amber), invalid=(t["inset"], t["danger"]))
+          focus=(t["inset"], focus), invalid=(t["inset"], t["danger"]))
     for name, color in (("DialMain", t["primary_ink"]), ("DialAlt", ink), ("DialTool", t["muted"])):
         key = name + ".TButton"
         if first:
             style.layout(key, _layout(name + ".plate", "Button", "Button.label"))
-        style.configure(key, font=(FONT_BODY[0], -13, "bold" if name == "DialMain" else "normal"),
+        style.configure(key, font=(FONT_BODY[0], -13 if name == "DialTool" else -14,
+                                   "bold" if name == "DialMain" else "normal"),
                         foreground=color, background=bg, anchor="center", padding=0, width=0)
         style.map(key, foreground=[("disabled", t["muted"]), ("", color)], background=[("", bg)])
+    for name, anchor, color, size in (("Sound", "center", ink, -13), ("File", "e", t["muted"], -12)):
+        key = name + ".TButton"
+        if first:
+            style.layout(key, _layout("DialTool.plate", "Button", "Button.label"))
+        style.configure(key, font=(FONT_BODY[0], size), foreground=color, background=bg,
+                        anchor=anchor, padding=0, width=0)
+        style.map(key, foreground=[("active", ink), ("", color)], background=[("", bg)])
     if first:
         style.layout("Minute.TEntry", [("Entry.textarea", {"sticky": "nsew"})])
         style.layout("Dial.TRadiobutton", _layout("DialSegment.plate", "Radiobutton", "Radiobutton.label"))
-    for key, surface in (("Minute.TEntry", t["core"]), ("Rule.TSpinbox", t["inset"])):
+    for key, surface in (("Minute.TEntry", bg), ("Rule.TSpinbox", t["inset"])):
         entry_bg = surface if key == "Minute.TEntry" else bg
         style.configure(key, foreground=ink, insertcolor=ink, background=bg, fieldbackground=surface,
                         padding=0 if key == "Minute.TEntry" else (6, 2, 4, 2),
-                        selectforeground=ink, selectbackground=mix_color(surface, amber, .28))
+                        selectforeground=ink, selectbackground=mix_color(surface, focus, .28))
         style.map(key, foreground=[("invalid", t["danger"]), ("", ink)],
                   selectbackground=[("!focus", surface)], selectforeground=[("!focus", ink)],
                   background=[("", entry_bg)], fieldbackground=[("", surface)])
-    # Auto-focus allows immediate typing. Show its focus on the ring without
+    # Auto-focus allows immediate typing. Show its focus on the track without
     # drawing an opaque selection rectangle over the first number on entry.
-    style.configure("Ready.Minute.TEntry", insertcolor=t["core"], selectbackground=t["core"])
+    style.configure("Ready.Minute.TEntry", insertcolor=bg, selectbackground=bg)
     style.configure("Dial.TRadiobutton", anchor="center", font=FONT_SMALL, width=0, padding=0)
     style.map("Dial.TRadiobutton", background=[("", bg)],
               foreground=[("selected", ink), ("active", ink), ("", t["muted"])])
@@ -142,21 +167,25 @@ def configure_dial_styles(root, t, png):
 
     for direction in ("up", "down"):
         element(f"Dial.{direction}arrow", {state: _chevron(color, direction == "up")
-                                         for state, color in (("pressed", amber), ("active", ink), ("", t["muted"]))})
+                                         for state, color in (("pressed", focus), ("active", ink), ("", t["muted"]))})
     if first:
         arrows = [("Dial.uparrow", {"side": "top"}), ("Dial.downarrow", {"side": "bottom"})]
         inside = [("null", {"side": "right", "children": arrows}), ("Spinbox.textarea", {"sticky": "nsew"})]
         content = [("Spinbox.padding", {"sticky": "nsew", "children": inside})]
         style.layout("Rule.TSpinbox", [("DialField.plate", {"sticky": "nsew", "children": content})])
-    element("Dial.switch", {state: _switch(t, "selected" in state, "active" in state, "focus" in state)
-                            for state in ("focus selected", "focus", "active selected", "active", "selected", "")})
+    plate("MixerKey.plate", 7, (24, 6), (alt, t["border"]),
+          selected=(t["latched"], t["border"]), pressed=(t["pressed"], t["border"]),
+          active=(t["hover"], t["border"]), focus=(alt, focus),
+          **{"focus selected": (t["latched"], focus)})
     if first:
-        style.layout("Switch.TCheckbutton", [("Dial.switch", {"sticky": ""})])
-    style.configure("Switch.TCheckbutton", background=bg)
-    style.map("Switch.TCheckbutton", background=[("", bg)])
-    for theme_id, color in SWATCHES.items():
-        name = "Dial." + theme_id
-        element(name, {state: _swatch(t, color, "selected" in state, "focus" in state)
+        style.layout("Mixer.TCheckbutton", _layout("MixerKey.plate", "Checkbutton", "Checkbutton.label"))
+    style.configure("Mixer.TCheckbutton", background=bg, foreground=ink, anchor="center",
+                    font=(FONT_BODY[0], -13), padding=0, width=0)
+    style.map("Mixer.TCheckbutton", foreground=[("selected", ink), ("active", ink), ("", t["muted"])],
+              background=[("", bg)])
+    for palette_id, palette in SWATCHES.items():
+        name = "Dial." + palette_id
+        element(name, {state: _swatch(t, palette, "selected" in state, "focus" in state)
                        for state in ("focus selected", "focus", "selected", "")})
         if first:
             style.layout(name + ".TRadiobutton", [(name, {"sticky": ""})])
