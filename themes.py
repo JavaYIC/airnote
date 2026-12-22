@@ -12,8 +12,8 @@ against the underlying app; an opaque window is the most legible choice.
 """
 
 DEFAULT_THEME = "slate"
-DEFAULT_POMODORO_STYLE = "book"
-POMODORO_STYLES = {"book": "书页", "classic": "经典"}
+DEFAULT_POMODORO_STYLE = "mountain"
+POMODORO_STYLES = {"book": "书页", "classic": "经典", "mountain": "远山"}
 STROKE = 1.45
 SPACE = (4, 8, 12, 16, 24)
 RADIUS_SMALL = 8

@@ -15,6 +15,7 @@ from book_clock import CLOCK_PALETTES, book_clock
 from color_picker import PRESET_COLORS, ColorPicker
 from hover_gear import HOLD_SECONDS, WM_CAPTURECHANGED, WM_MOUSEMOVE, GearPress
 from model import initial_config, load_config, new_text_block, save_config
+from mountain_clock import mountain_clock
 from pomodoro_dial import fader_limit, fader_minutes
 from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL
 from settings import ApplicationPicker
@@ -659,8 +660,105 @@ class DesktopFlows(unittest.TestCase):
         self.assertFalse(h.content.find_withtag("raster_fallback"))
         self.assertTrue(h.content.raster.layer.visible)
 
+    def test_mountain_default_switching_pause_break_and_fallback(self):
+        h = self.start(widget="pomodoro", theme="paper", widget_scale=2,
+                       timers={"focus_seconds": 2400, "auto_start_break": True})
+        self.assertEqual(h.pomodoro_style, "mountain")
+        self.assertNotIn("pomodoro_style", load_config(self.path))
+        timer = h.timers["pomodoro"]
+        canvas = h.content
+        layer = canvas.raster.layer
+        bounds = h.position, h.overlay_width(), h.overlay_height()
+
+        def check(value, phase="focus", paused=False):
+            self.root.update()
+            expected = mountain_clock(value, phase, dark=False, scale=2, paused=paused)
+            self.assertEqual(h.display_text, value)
+            self.assertEqual(len(canvas.raster.frames), 1)
+            self.assertTrue(layer.visible)
+            self.assertEqual(expected.tobytes(), canvas.raster.frames[0].frame.tobytes())
+            self.assertEqual((h.position, h.overlay_width(), h.overlay_height()), bounds)
+
+        def click():
+            point = 134 | (42 << 16)
+            self.send_layer_input(layer, (WM_LBUTTONDOWN, 1, point), (WM_LBUTTONUP, 0, point))
+
+        with patch.object(timer, "_clock", return_value=0) as clock, patch("app.winsound.MessageBeep"):
+            check("40:00")
+            click()
+            clock.return_value = 1
+            h.poll()
+            check("39:59")
+            click()
+            clock.return_value = 17
+            h.poll()
+            check("39:59", paused=True)
+            self.assertIn("点击继续", canvas.itemcget("mountain_hint", "text"))
+            click()
+            clock.return_value += 2400
+            h.poll()
+            check("04:59", "short_break")
+            self.assertIn("休", canvas.itemcget("mountain_hint", "text"))
+            with patch("overlay.mountain_clock", side_effect=OSError):
+                h.refresh_note(force=True)
+                self.assertEqual(canvas.itemcget("clock", "text"), "04:59")
+            h.refresh_note(force=True)
+            check("04:59", "short_break")
+        h.change_widget("countdown")
+        self.root.update()
+        self.assertFalse(canvas.find_withtag("face_hint"))
+        self.assertEqual(len(canvas.raster.frames), 3)
+
+    def test_mountain_choice_live_preview_undo_and_save_during_focus(self):
+        h = self.start(widget="pomodoro", theme="paper", pomodoro_style="book", widget_scale=2)
+        timer, ui = h.timers["pomodoro"], h.dial_editor
+        position = h.position
+        with patch.object(timer, "_clock", return_value=0) as clock:
+            timer.start()
+            deadline = timer._deadline
+            h.begin_edit()
+            ui.look.invoke()
+            self.root.update()
+            picker = h.pomodoro_picker
+            self.assertEqual(picker.get(), "书页")
+            before = h.timer_preview_photo
+            for button in picker.buttons:
+                self.assertTrue(button.winfo_viewable())
+                self.assertLessEqual(button.winfo_x() + button.winfo_width(), picker.winfo_width())
+            picker.buttons[0].focus_force()
+            picker.buttons[0].event_generate("<Left>")
+            self.root.update()
+            self.assertEqual(picker.get(), "远山")
+            self.assertIsNotNone(h.timer_preview_photo)
+            self.assertIsNot(h.timer_preview_photo, before)
+            self.assertEqual(h.timer_preview_key[0], "mountain")
+            ui.colors["berry"].event_generate("<Enter>")
+            self.assertEqual(h.timer_preview_key[-1], CLOCK_PALETTES["berry"])
+            ui.colors["berry"].event_generate("<Leave>")
+            self.assertIsNone(h.timer_preview_key[-1])
+            ui.back.invoke()
+            self.assertEqual(picker.get(), "书页")
+            ui.look.invoke()
+            picker.buttons[h.pomodoro_styles.index("mountain")].invoke()
+            ui.colors["lagoon"].invoke()
+            h.timer_fields["focus_seconds"].set("1440")
+            self.assertEqual(h.timer_preview["text"], "24:00:00")
+            self.assertLessEqual(h.timer_preview_photo.width(), 310)
+            ui.done.invoke()
+            clock.return_value = 72
+            h.timer_save.invoke()
+            self.root.update()
+            config = load_config(self.path)
+            self.assertEqual((config["pomodoro_style"], config["pomodoro_color"]), ("mountain", "lagoon"))
+            self.assertEqual((timer._deadline, h.position, h.display_text), (deadline, position, "23:48"))
+            art = mountain_clock("23:48", "focus", dark=False, scale=2, palette=CLOCK_PALETTES["lagoon"])
+            self.assertEqual(h.content.raster.frames[0].frame.tobytes(), art.tobytes())
+            h.begin_edit()
+            ui.look.invoke()
+            self.assertEqual((picker.get(), ui.color_id.get()), ("远山", "lagoon"))
+
     def test_book_clock_tracks_seconds_hover_pause_and_break_without_shifting(self):
-        h = self.start(widget="pomodoro", theme="paper")
+        h = self.start(widget="pomodoro", theme="paper", pomodoro_style="book")
         canvas = h.content
         layer = canvas.raster.layer
         timer = h.timers["pomodoro"]
@@ -705,7 +803,7 @@ class DesktopFlows(unittest.TestCase):
             self.assertIn("第 2 轮", canvas.itemcget("book_hint", "text"))
 
     def test_book_clock_reflow_resolves_its_monitor_before_moving(self):
-        h = self.start(widget="pomodoro", widget_scale=2)
+        h = self.start(widget="pomodoro", widget_scale=2, pomodoro_style="book")
         left, top, right, bottom = app.win_api.work_area(self.root)
         h.position = (right - 4, bottom - 4)
         with patch.object(app.win_api, "place_window", wraps=app.win_api.place_window) as place:
@@ -813,7 +911,7 @@ class DesktopFlows(unittest.TestCase):
         ui = h.dial_editor
         fader = ui.faders["focus_seconds"]
         self.assertEqual(fader.entry.get(), "75")
-        with patch("app.book_clock", wraps=book_clock) as render:
+        with patch("overlay.mountain_clock", wraps=mountain_clock) as render:
             fader.event_generate("<ButtonPress-1>", x=206, y=31)
             self.assertEqual(fader.entry.get(), "60")
             fader.event_generate("<B1-Motion>", x=241, y=31)
@@ -971,7 +1069,7 @@ class DesktopFlows(unittest.TestCase):
         self.root.update()
         ui = h.dial_editor
         rest = ui.faders["short_break_seconds"]
-        with patch("app.book_clock", wraps=book_clock) as render:
+        with patch("overlay.mountain_clock", wraps=mountain_clock) as render:
             rest.event_generate("<ButtonPress-1>", x=241, y=31)
             self.assertTrue(ui.dragging)
             self.assertEqual(rest.entry.get(), "15")
@@ -1236,7 +1334,8 @@ class DesktopFlows(unittest.TestCase):
         self.assertFalse(field.winfo_viewable())
         self.assertFalse(h.timer_entries)
         self.assertFalse(h.editing)
-        with patch("app.book_clock", wraps=book_clock) as render, patch("pomodoro_panel.MinuteFader") as create:
+        with patch("overlay.mountain_clock", wraps=mountain_clock) as render, \
+                patch("pomodoro_panel.MinuteFader") as create:
             h.begin_edit(pomodoro=True)
             self.root.update()
             self.assertEqual(self.root.focus_get(), field)
@@ -1246,6 +1345,7 @@ class DesktopFlows(unittest.TestCase):
             ui.look.invoke()
             self.root.update()
             self.assertTrue(h.timer_preview["image"])
+            render.assert_called()
         ui.done.invoke()
         h.timer_fields["focus_seconds"].set("0")
         h.timer_save.invoke()

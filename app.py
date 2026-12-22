@@ -11,7 +11,7 @@ from tkinter import messagebox, ttk
 from PIL import ImageTk
 
 import win_api
-from book_clock import book_clock, clock_palette
+from book_clock import clock_palette
 from branding import APP_NAME, ICON_FILE
 from inline_editor import POPUP_WIDTH, InlineTextEditing, MenuHeading, MenuItem
 from model import (
@@ -24,7 +24,7 @@ from model import (
     resolve,
     save_config,
 )
-from overlay import GAP, TEXT_KEY, WIDTH, HintList
+from overlay import GAP, TEXT_KEY, WIDTH, HintList, clock_renderer
 from pomodoro_controls import configure_dial_styles, dial_palette
 from pomodoro_panel import WIDTH as POMODORO_WIDTH
 from pomodoro_panel import PomodoroPanel
@@ -250,8 +250,9 @@ class DeskHint(InlineTextEditing):
 
     @property
     def pomodoro_style(self):
-        style = self.config.get("pomodoro_style")
-        return style if style in self.pomodoro_styles else DEFAULT_POMODORO_STYLE
+        style = self.config.get("pomodoro_style", DEFAULT_POMODORO_STYLE)
+        # Retain the legacy fallback for unrecognised saved styles without overwriting them.
+        return style if style in self.pomodoro_styles else "book"
 
     @property
     def pomodoro_color(self):
@@ -574,17 +575,14 @@ class DeskHint(InlineTextEditing):
         fixed = self.mode == "fixed"
         if timer is not None:
             name = PHASE_NAMES[timer.phase]
-            book_phase = None
+            style = self.pomodoro_style if self.widget == "pomodoro" else "classic"
             paused = timer.started and not timer.running
             remaining = timer.seconds_left
             text = format_time(remaining)
             hint = "点击暂停" if timer.running else "点击开始"
             if self.widget == "pomodoro":
-                if self.pomodoro_style == "book":
-                    book_phase = timer.phase
                 if timer.phase == "short_break" and not timer.long_break_enabled:
                     name = "休息"
-                name = "番茄钟 · " + name
                 if paused:
                     hint = "点击继续"
                 if timer.started or timer.completed_focus:
@@ -592,6 +590,9 @@ class DeskHint(InlineTextEditing):
                     hint = f"第 {number} 轮 · {hint}"
                 else:
                     hint = "点击开始 · 齿轮设置"
+                if style == "mountain":
+                    hint = f"{name} · {hint}"
+                name = "番茄钟 · " + name
                 if self.ringtone.active:
                     hint = "点击停止铃声"
             elif remaining == 0:
@@ -599,7 +600,7 @@ class DeskHint(InlineTextEditing):
             elif paused:
                 hint = "已暂停 · 点击继续"
             inks = clock_palette(self.pomodoro_color) if self.widget == "pomodoro" else None
-            rendered = (self.widget, name, text, hint, book_phase, paused, inks, self.content.light_backdrop)
+            rendered = (self.widget, name, text, hint, style, paused, inks, self.content.light_backdrop)
         else:
             current = self.current or {}
             name, text, bound = (("桌面便签", self.config["fallback"], False) if fixed else
@@ -614,7 +615,7 @@ class DeskHint(InlineTextEditing):
         previous_width = self.content.fitted_width
         self.content.set_view(self.width, self.max_content)
         if timer is not None:
-            height = self.content.render_timer(name, text, hint, book_phase, paused, inks, timer.phase)
+            height = self.content.render_timer(name, text, hint, style, paused, inks, timer.phase)
         else:
             height = self.content.render(text, plain=fixed)
         if first_render or force or height != self.content_height or self.content.fitted_width != previous_width:
@@ -792,17 +793,18 @@ class DeskHint(InlineTextEditing):
 
     def paint_timer_preview(self, clock):
         photo = None
-        book = self.widget == "pomodoro" and self.pomodoro_styles[self.pomodoro_picker.current()] == "book"
+        style = self.pomodoro_styles[self.pomodoro_picker.current()] if self.widget == "pomodoro" else "classic"
+        render = clock_renderer(style)
         phase = self.timers["pomodoro"].phase
-        palette = self.dial_editor.preview_inks(phase, not book) if self.dial_editor.active else None
-        if clock and clock != "--:--" and book:
+        palette = self.dial_editor.preview_inks(phase, render is None) if self.dial_editor.active else None
+        if clock and clock != "--:--" and render:
             dark = self.theme["mode"] == "dark"
-            key = (clock, phase, dark, self.edit_scale.get(), palette)
+            key = (style, clock, phase, dark, self.edit_scale.get(), palette)
             if self.timer_preview_photo is not None and self.timer_preview_key == key:
                 return
             try:
-                preview = book_clock(clock, phase, dark=dark, palette=palette,
-                                     scale=self.edit_scale.get(), desktop=False)
+                preview = render(clock, phase, dark=dark, palette=palette,
+                                 scale=self.edit_scale.get(), desktop=False)
                 preview.thumbnail((310, 94))
                 photo = ImageTk.PhotoImage(preview, master=self.timer_preview)
                 self.timer_preview_key = key

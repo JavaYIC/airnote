@@ -29,19 +29,32 @@ SOUND_HINT = "试听最多 10 秒。点击「完成」返回，再保存设置�
 
 
 class StyleChoice(tk.Frame):
-    """Two native radio choices with the same selection API as the theme picker."""
+    """A keyboard-navigable row with the same selection API as the theme picker."""
+
+    CELL = 68
+    GAP = 2
 
     def __init__(self, parent):
-        super().__init__(parent, bd=0)
         self.names = tuple(POMODORO_STYLES.values())
+        width = (self.CELL + self.GAP) * len(self.names) - self.GAP
+        super().__init__(parent, bd=0, width=width, height=28)
         self.value = tk.StringVar(self, self.names[0])
         self.buttons = []
         for i, name in enumerate(self.names):
             button = ttk.Radiobutton(self, text=name, value=name, variable=self.value,
-                                     style="Dial.TRadiobutton", takefocus=True,
+                                     style="Dial.TRadiobutton", takefocus=True, cursor="hand2",
                                      command=lambda: self.event_generate("<<ComboboxSelected>>"))
-            button.place(x=70 * i, y=0, width=68, height=28)
+            button.place(x=(self.CELL + self.GAP) * i, y=0, width=self.CELL, height=28)
+            button.bind("<Return>", invoke_on_return)
+            for arrow, step in (("Left", -1), ("Right", 1)):
+                button.bind(f"<{arrow}>", partial(self.step, i + step))
             self.buttons.append(button)
+
+    def step(self, index, _event):
+        target = self.buttons[index % len(self.buttons)]
+        target.focus_set()
+        target.invoke()
+        return "break"
 
     def current(self, index=None):
         if index is not None:
@@ -554,7 +567,7 @@ class PomodoroPanel:
         self.preview_base.lower()
         for i, label in enumerate(self.headings):
             label.place(x=0, y=133+43*i, width=44, height=30)
-        self.style_choices.place(relx=1, y=134, width=138, height=28, anchor="ne")
+        self.style_choices.place(relx=1, y=134, anchor="ne")
         self.color_label.place(x=45, y=176, width=43, height=30)
         step = min(30, (width-112)//(len(self.colors)-1))
         for i, button in enumerate(self.colors.values()):
