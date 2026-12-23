@@ -127,11 +127,6 @@ class TrayIcon:
             # and retry registration without blocking the UI.
             self.next_add = monotonic() + 2
 
-    def ensure_registered(self):
-        """Recover a lost icon on explicit launch, outside the normal polling path."""
-        if self.hwnd and (not self.added or self.icon_rect() is None):
-            self.add()
-
     def icon_rect(self):
         """Return the shell's notification icon bounds, when available."""
         identifier = NotifyIconIdentifier(

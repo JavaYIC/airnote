@@ -21,7 +21,7 @@ from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL
 from settings import ApplicationPicker
 from test_ui import descendants, require
 from themes import THEMES
-from tray import NIM_DELETE, WM_CONTEXTMENU, TrayIcon, shell32
+from tray import WM_CONTEXTMENU, TrayIcon
 
 
 class FaderGeometry(unittest.TestCase):
@@ -603,67 +603,6 @@ class DesktopFlows(unittest.TestCase):
             pending = getattr(h, timer)
             self.assertNotEqual(current, pending)
             self.assertIn(pending, self.root.tk.call("after", "info"))
-
-    def test_relaunch_opens_menu_near_pointer_and_moves_only_on_request(self):
-        h = self.start(widget="pomodoro")
-        timer = h.timers["pomodoro"]
-        timer.start()
-        deadline = timer._deadline
-        original = self.path.read_bytes()
-        point = (125, 95)
-        with patch.object(self.root, "winfo_pointerxy", return_value=point):
-            h.reopen()
-            self.root.update()
-            first = require(h.menu)
-            self.assertTrue(first.winfo_viewable())
-            self.assertEqual(app.win_api.window_position(first), (125, 101))
-            h.reopen()
-            self.root.update()
-            self.assertFalse(first.winfo_exists())
-            self.assertEqual(h.position, (320, 160))
-            self.assertEqual(self.path.read_bytes(), original)
-            buttons = {w.cget("text").strip(): w for w in descendants(require(h.menu))
-                       if isinstance(w, tk.Button)}
-            self.assertIn("设置…", buttons)
-            buttons["移到这里"].invoke()
-            self.root.update()
-            self.assertIsNone(h.menu)
-            self.assertEqual(app.win_api.window_position(self.root), point)
-            self.assertEqual(load_config(self.path)["position"], list(point))
-            self.assertEqual(timer._deadline, deadline)
-
-    def test_relaunch_preserves_an_empty_note_draft_and_an_open_settings_window(self):
-        h = self.start(widget="text", mode="fixed", fallback="")
-        original = self.path.read_bytes()
-        h.reopen()
-        self.assertTrue(h.editing)
-        h.editor.insert("1.0", "草稿")
-        h.toggle_hidden()
-        h.reopen()
-        self.root.update()
-        self.assertFalse(h.hidden)
-        self.assertIsNone(h.menu)
-        self.assertEqual(h.editor.get("1.0", "end-1c"), "草稿")
-        h.finish_edit()
-        settings = self.settings()
-        h.reopen()
-        self.assertIs(h.settings, settings)
-        self.assertIsNone(h.menu)
-        self.assertFalse(h.editing)
-        self.assertEqual(self.path.read_bytes(), original)
-
-    def test_relaunch_restores_a_missing_shell_icon_without_a_restart_broadcast(self):
-        h = self.start()
-        h.tray = tray = TrayIcon("NotePop Test", app.ICON, h.open_from_tray, h.open_tray_menu)
-        self.assertTrue(shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(tray.data)))
-        self.assertTrue(tray.added)
-        self.assertIsNone(tray.icon_rect())
-        h.toggle_hidden()
-        h.reopen()
-        self.root.update()
-        self.assertFalse(h.hidden)
-        self.assertTrue(require(h.menu).winfo_viewable())
-        self.assertIsNotNone(tray.icon_rect())
 
     def test_tray_retries_registration_after_shell_restart_and_transient_failure(self):
         h = self.start()

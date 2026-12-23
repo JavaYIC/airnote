@@ -428,45 +428,15 @@ class DeskHint(InlineTextEditing):
             return
         self.toggle_menu(position=(x, y), tray=True)
 
-    def reopen(self):
-        """Give a second launch a visible destination even on another monitor."""
-        self.show_overlay()
-        if self.tray is not None:
-            self.tray.ensure_registered()
-        # The tray's right-click handler saves an active editor. A second
-        # launch must leave drafts, settings dialogs and running clocks alone.
-        if self.editing:
-            return
-        for block in self.blocks.windows.values():
-            if block.editing:
-                block.show_overlay()
-                return
-        if self.settings or not self.display_text.strip():
-            self.begin_edit()
-            return
-        self.close_menu()
-        point = self.root.winfo_pointerxy()
-        items = (
-            MenuHeading(APP_NAME, WIDGET_NAMES[self.widget]),
-            MenuItem("移到这里", partial(self.move_here, point), icon="app"),
-            MenuItem("切换组件…", partial(self.toggle_menu, position=point, choose_widget=True), icon="note"),
-            *self.context_menu_items(tray=False),
-        )
-        self.show_menu(items, point, width=TRAY_MENU_WIDTH, tray=True)
-
-    def move_here(self, point):
-        previous = win_api.window_position(self.root)
-        self.fit_monitor(*point, repaint=True)
-        if self.position != previous and not self.save_position(self.position):
-            self.fit_monitor(*previous, repaint=True)
-
     def poll_visibility(self):
         toggle, show = self.hotkey.check()
         if self.hotkey.take_edit_request():
             block = self.blocks.block_at(*self.root.winfo_pointerxy())
             (block or self).begin_edit()
         elif show:
-            self.reopen()
+            self.show_overlay()
+            if not self.display_text.strip():
+                self.begin_edit()
         elif toggle:
             self.toggle_hidden()
 

@@ -352,7 +352,6 @@ class WidgetTests(unittest.TestCase):
                     root.update()
                     self.assertFalse(hint.hidden)
                     self.assertNotEqual(root.state(), "withdrawn")
-                    self.assertTrue(require(hint.menu).winfo_viewable())
                 finally:
                     root.destroy()
 
