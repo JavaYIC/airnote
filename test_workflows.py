@@ -1766,6 +1766,34 @@ class DesktopFlows(unittest.TestCase):
         h.change_mode("fixed")
         self.assertIn("保留空格", w.format_hint.cget("text"))
 
+    def test_timer_checkpoint_on_close_then_reopen_without_per_tick_writes(self):
+        h = self.start(widget="countdown", timers={"countdown_seconds": 120})
+        original = self.path.read_bytes()
+        with patch.object(h.timers["countdown"], "_clock", return_value=100) as now:
+            h.activate_content(None)
+            checkpoint = h.session.path.read_bytes()
+            with patch.object(h.session, "save", wraps=h.session.save) as write:
+                for second in range(101, 117):
+                    now.return_value = second
+                    h.poll()
+                write.assert_not_called()
+            self.assertEqual(checkpoint, h.session.path.read_bytes())
+            h.quit()
+            self.closed = True
+        self.assertEqual(self.path.read_bytes(), original)
+        other_root = tk.Tk()
+        other_root.withdraw()
+        try:
+            other = app.DeskHint(other_root)
+            timer = other.timers["countdown"]
+            self.assertTrue(timer.started)
+            self.assertFalse(timer.running)
+            self.assertEqual(timer.seconds_left, 104)
+            other.activate_content(None)
+            self.assertTrue(timer.running)
+        finally:
+            other_root.destroy()
+
     def test_empty_main_and_block_can_be_typed_into_without_residual_read_background(self):
         hint = self.start(fallback="", text_blocks={"blank": new_text_block("")})
         for surface in (hint, hint.blocks.windows["blank"]):

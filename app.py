@@ -49,6 +49,7 @@ from themes import (
     interpolate_theme,
 )
 from timer_ink import light_background
+from timer_session import TimerSession
 from timers import (
     DEFAULT_TIMER_SETTINGS,
     TimerInputError,
@@ -83,6 +84,8 @@ class DeskHint(InlineTextEditing):
             return
         self.config.setdefault("mode", "application")
         self.timer_service = TimerService(self.config.get("timers", {}))
+        self.session = TimerSession(CONFIG_PATH.parent)
+        self.session.load(self.timer_service)
         self.timers = self.timer_service.clocks
         self.tray_status = {kind: tk.StringVar(root) for kind in self.timers}
         self.ringtone = RingtonePlayer()
@@ -338,6 +341,8 @@ class DeskHint(InlineTextEditing):
                                "恢复并退出", confirm=True):
             return
         if window is self.settings and ready() and self.persist(data, parent=window):
+            if not self.session.save({}):
+                messagebox.showwarning("计时进度未清除", self.session.error, parent=window)
             self.root.destroy()
 
     def apply_palette(self, theme):
@@ -562,6 +567,8 @@ class DeskHint(InlineTextEditing):
 
     def update_timers(self, kind=None, action=None, settings=None):
         ended = self.timer_service.advance(kind, action, settings)
+        if action or ended:
+            self.session.save(self.timer_service.checkpoint())
         if self.editing and self.widget == "pomodoro":
             if "pomodoro" in ended:
                 self.refresh_timer_preview()
@@ -1069,6 +1076,8 @@ class DeskHint(InlineTextEditing):
             status = tuple(MenuHeading(WIDGET_NAMES[k], self.tray_status[k])
                            for k, timer in self.timers.items() if timer.started or timer.phase.endswith("break"))
             items = (MenuItem("停止铃声", self.stop_alarm, icon="silence"), None) if self.alarms.active else ()
+            if self.session.error:
+                items += (MenuHeading("计时进度异常", "请检查数据目录"), None)
             if status:
                 items += (*status, None)
             items += (MenuHeading("组件", WIDGET_NAMES[self.widget]), pin, visibility, None, pomodoro, *text_blocks, None)
@@ -1194,6 +1203,11 @@ class DeskHint(InlineTextEditing):
             self.settings.close()
             if self.settings is not None:
                 return
+        self.update_timers()
+        saved = self.session.save(self.timer_service.checkpoint(closing=True))
+        if not saved and not messagebox.askyesno("计时进度未保存", f"{self.session.error}\n仍要退出吗？",
+                                                default="no", parent=self.root):
+            return
         # Each committed edit is already durable. Closing a read-only note
         # must not rewrite an externally edited file or fail on a full disk.
         self.root.update_idletasks()

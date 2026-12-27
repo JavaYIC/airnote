@@ -1,4 +1,5 @@
 """Pauseable countdown and Pomodoro timers driven by a monotonic clock."""
+from copy import copy
 from math import ceil
 from time import monotonic
 
@@ -136,6 +137,40 @@ class Timer:
         self._remaining = self._duration()
         self._active = False
 
+    def checkpoint(self, *, closing=False):
+        """Persist progress only. A monotonic deadline cannot cross a reboot."""
+        if not self._active and not self.completed_focus and self._remaining == self._duration():
+            return None
+        return {"phase": self.phase, "rounds": self.completed_focus, "active": self.started,
+                "running": self.running and not closing, "remaining": self._time_left()}
+
+    def restore(self, state, elapsed):
+        """Settle missed deadlines silently, then wait for an explicit resume."""
+        if not isinstance(state, dict):
+            raise TypeError("计时进度格式错误")
+        phase, count = state.get("phase"), state.get("rounds")
+        seconds = state.get("remaining")
+        active, running = state.get("active"), state.get("running")
+        allowed = ("countdown",) if self.kind == "countdown" else ("focus", "short_break", "long_break")
+        if (phase not in allowed or type(count) is not int or not 0 <= count < 2**31
+                or (self.kind == "countdown" and count != 0)
+                or type(seconds) not in (int, float) or not 0 <= seconds <= MAX_TIMER_SECONDS
+                or type(active) is not bool or type(running) is not bool or (running and not active)):
+            raise ValueError("计时进度值无效")
+        self.phase = phase
+        self.completed_focus = count
+        self.reset()
+        if not active:
+            if phase == "countdown" and seconds == 0:
+                self._remaining = 0
+            return
+        self._active = True
+        self._remaining = seconds
+        if running:
+            self._deadline = self._clock() + seconds - elapsed
+        self.tick()
+        self.pause()
+
     def configure(self, settings):
         """Update settings while preserving a phase that has already started."""
         previous_duration = self._duration()
@@ -197,6 +232,21 @@ class TimerService:
     def __init__(self, saved, *, clock=monotonic):
         preferences = timer_preferences(saved)
         self.clocks = {kind: Timer(kind, preferences, clock=clock) for kind in ("countdown", "pomodoro")}
+
+    def checkpoint(self, *, closing=False):
+        return {key: state for key, timer in self.clocks.items()
+                if (state := timer.checkpoint(closing=closing)) is not None}
+
+    def restore(self, states, elapsed):
+        if not isinstance(states, dict) or states.keys() - self.clocks.keys():
+            raise ValueError("无法识别的计时器")
+        # Don't partially restore the first clock if the second is malformed.
+        restored = {}
+        for key, state in states.items():
+            timer = copy(self.clocks[key])
+            timer.restore(state, max(0, elapsed))
+            restored[key] = timer
+        self.clocks.update(restored)
 
     def advance(self, kind=None, action=None, settings=None):
         if action not in (None, "toggle", "configure", "reset", "restart"):
