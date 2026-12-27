@@ -1658,6 +1658,64 @@ class DesktopFlows(unittest.TestCase):
         self.assertEqual((saved["auto_start_break"], saved["long_break_enabled"]), (False, True))
         self.assertEqual((saved["long_break_every"], saved["long_break_seconds"]), (1, 540))
 
+    def test_restart_after_deadline_settles_completed_round_with_or_without_poll(self):
+        h = self.start(widget="pomodoro", timers={"focus_seconds": 60, "short_break_seconds": 60,
+                                                "auto_start_break": True})
+        timer = h.timers["pomodoro"]
+        with patch.object(timer, "_clock", return_value=0) as now, patch("app.winsound.MessageBeep") as chime:
+            timer.start()
+            for round_number, poll_first in enumerate((False, True), start=1):
+                deadline = now.return_value + 60
+                now.return_value = deadline - .1
+                h.begin_edit()
+                now.return_value = deadline + .05
+                if poll_first:
+                    h.poll()
+                h.timer_start.invoke()
+                h.poll()
+                self.assertEqual((timer.completed_focus, timer.phase, timer.running, timer.seconds_left),
+                                 (round_number, "short_break", True, 60))
+                self.assertEqual(chime.call_count, round_number * 2 - 1)
+                now.return_value += 61
+                h.poll()
+                h.activate_content(None)
+                self.assertEqual(timer.phase, "focus")
+
+    def test_simultaneous_alarms_and_tray_stop_while_hidden_do_not_toggle_timers(self):
+        h = self.start(pomodoro_mp3=r"D:\demo.mp3", timers={
+            "countdown_seconds": 60, "focus_seconds": 60, "auto_start_break": True})
+        c, p = h.timers["countdown"], h.timers["pomodoro"]
+        with patch.object(c, "_clock", return_value=0) as wall, patch.object(p, "_clock", return_value=0) as now, \
+                patch.object(h.alarms, "clock", return_value=0) as audio_clock, \
+                patch("app.winsound.MessageBeep") as chime, \
+                patch("ringtone._play", side_effect=lambda path, cancel, preview: cancel.wait(5)):
+            c.start()
+            p.start()
+            h.toggle_hidden()
+            wall.return_value = now.return_value = 60
+            h.poll()
+            self.assertTrue(h.alarms.active)
+            self.assertFalse(h.ringtone.active)
+            chime.assert_called_once()
+            audio_clock.return_value = 1
+            h.poll()
+            self.assertTrue(h.ringtone.active)
+            h.open_tray_menu(380, 270)
+            self.root.update()
+            stop = next(w for w in descendants(require(h.menu)) if isinstance(w, tk.Button)
+                        and w["text"].strip() == "停止铃声")
+            self.assertTrue(stop.cget("image"))
+            self.assertIn("短休", h.tray_status["pomodoro"].get())
+            now.return_value = 62
+            h.poll()
+            self.assertIn("04:58", h.tray_status["pomodoro"].get())
+            stop.invoke()
+            self.assertTrue(h.hidden)
+            self.assertFalse(h.alarms.active)
+            self.assertEqual((c.started, c.seconds_left), (False, 0))
+            self.assertEqual((p.completed_focus, p.phase, p.running), (1, "short_break", True))
+            chime.assert_called_once()
+
     def test_pomodoro_preview_keeps_remaining_time_and_transitions_distinct(self):
         h = self.start(widget="pomodoro")
         timer = h.timers["pomodoro"]

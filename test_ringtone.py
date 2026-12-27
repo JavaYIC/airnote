@@ -10,6 +10,23 @@ import ringtone
 
 
 class LocalAlarm(unittest.TestCase):
+    def test_aligned_system_chimes_are_independent_and_can_be_silenced(self):
+        clock, chime = Mock(return_value=0), Mock()
+        alarms = ringtone.AlarmManager(ringtone.RingtonePlayer(), chime, clock=clock)
+        alarms.update("countdown", "focus", None)
+        alarms.update(None, None, None)
+        chime.assert_called_once()
+        clock.return_value = 1
+        alarms.update(None, None, None)
+        alarms.update(None, None, None)
+        self.assertEqual(chime.call_count, 2)
+        alarms.update("countdown", "long_break", None)
+        alarms.stop()
+        clock.return_value = 2
+        alarms.update(None, None, None)
+        self.assertEqual(chime.call_count, 3)
+        self.assertFalse(alarms.active)
+
     def test_tag_offset_checks_size_version_and_footer(self):
         for header in (b"", b"ID3", b"ID3\x03\0\0\0\0\0\x80", b"ID3\x04\0\0\0\0\x01\0"):
             self.assertEqual(ringtone._audio_start(io.BytesIO(header + b"123")), 0)

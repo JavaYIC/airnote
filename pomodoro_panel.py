@@ -172,7 +172,8 @@ class PomodoroPanel:
             self.set_sound(os.path.normpath(path))
 
     def set_sound(self, path):
-        self.host.ringtone.stop()
+        if self.host.ringtone.preview:
+            self.host.ringtone.stop()
         self.sound_path = path
         if self.sound_open:
             self.reset_sound_hint()
@@ -194,13 +195,13 @@ class PomodoroPanel:
         self.sound_file.configure(text=fit(FONT_SMALL, max(40, width - 228)))
         self.sound_name.configure(text="\n" + fit(FONT_BODY, width - 68))
         for button in (self.listen, self.sound_play):
-            button.configure(text="停止" if self.host.ringtone.active else "试听")
+            button.configure(text="停止" if self.host.alarms.active else "试听")
         self.reset_sound.state(["!disabled" if self.sound_path else "disabled"])
 
     def preview_sound(self):
         player = self.host.ringtone
-        if player.active:
-            player.stop()
+        if self.host.alarms.active:
+            self.host.alarms.stop()
         elif self.sound_path:
             player.play(self.sound_path, preview=True)
         else:
@@ -615,7 +616,8 @@ class PomodoroPanel:
     def close(self):
         if not self.active:
             return
-        self.host.ringtone.stop()
+        if self.host.ringtone.preview:
+            self.host.ringtone.stop()
         self.active = self.appearance = self.sound_open = False
         self.update_grille()
         self.classic_phase.place_forget()

@@ -29,7 +29,7 @@ from pomodoro_controls import configure_dial_styles, dial_palette
 from pomodoro_panel import WIDTH as POMODORO_WIDTH
 from pomodoro_panel import PomodoroPanel
 from recovery import history_dir, read_or_recover, save_conflict, save_previous
-from ringtone import RingtonePlayer
+from ringtone import AlarmManager, RingtonePlayer
 from settings import SettingsWindow, _png
 from settings_controls import configure_timer_styles, settings_palette
 from text_blocks import TextBlocks
@@ -51,11 +51,10 @@ from themes import (
 from timer_ink import light_background
 from timers import (
     DEFAULT_TIMER_SETTINGS,
-    Timer,
     TimerInputError,
+    TimerService,
     format_time,
     parse_timer_fields,
-    timer_preferences,
 )
 
 # Keep the original data folder so existing notes and settings load in NotePop.
@@ -83,9 +82,11 @@ class DeskHint(InlineTextEditing):
             root.destroy()
             return
         self.config.setdefault("mode", "application")
-        preferences = timer_preferences(self.config.get("timers", {}))
-        self.timers = {kind: Timer(kind, preferences) for kind in ("countdown", "pomodoro")}
+        self.timer_service = TimerService(self.config.get("timers", {}))
+        self.timers = self.timer_service.clocks
+        self.tray_status = {kind: tk.StringVar(root) for kind in self.timers}
         self.ringtone = RingtonePlayer()
+        self.alarms = AlarmManager(self.ringtone, self.system_chime)
         self.setup_widget = None
         self.restore_hidden = False
 
@@ -312,7 +313,7 @@ class DeskHint(InlineTextEditing):
                     block.editing for block in self.blocks.windows.values()):
                 window.show_notice("请先保存或取消正在编辑的内容", "danger")
                 return False
-            if any(clock.started for clock in self.timers.values()) or self.ringtone.active:
+            if any(clock.started for clock in self.timers.values()) or self.alarms.active:
                 window.show_notice("请先结束或重置计时并停止铃声", "danger")
                 return False
             return True
@@ -480,6 +481,7 @@ class DeskHint(InlineTextEditing):
 
     def open_tray_menu(self, x, y):
         self.close_menu(restore_focus=False)
+        self.update_timers()
         self.toggle_menu(position=(x, y), tray=True)
 
     def refresh_foreground(self):
@@ -545,37 +547,43 @@ class DeskHint(InlineTextEditing):
             pass
 
     def poll_ringtone(self, countdown_done, pomodoro_done):
-        player = self.ringtone
-        finished = player.poll()
-        if finished:
-            preview, failed = finished
-            if failed and not preview:
-                self.system_chime()
-            if self.dial_editor.active:
-                self.dial_editor.update_sound()
-                if failed:
-                    self.notify("铃声无法播放，请重新选择", "danger")
-        if pomodoro_done:
-            player.stop()
-            path = self.config.get("pomodoro_mp3")
-            if path:
-                player.play(path)
-            else:
-                self.system_chime()
-            if self.dial_editor.active:
-                self.dial_editor.update_sound()
-        elif countdown_done:
-            self.system_chime()
+        was_pending = self.alarms.pending is not None
+        finished = self.alarms.update(countdown_done, pomodoro_done, self.config.get("pomodoro_mp3"))
+        if self.dial_editor.active and (finished or pomodoro_done or was_pending):
+            self.dial_editor.update_sound()
+            if finished and finished[1]:
+                self.notify("铃声无法播放，请重新选择", "danger")
 
-    def poll(self):
-        countdown_done = self.timers["countdown"].tick()
-        pomodoro_done = self.timers["pomodoro"].tick()
+    def stop_alarm(self):
+        self.alarms.stop()
+        if self.dial_editor.active:
+            self.dial_editor.update_sound()
+        self.refresh_note()
+
+    def update_timers(self, kind=None, action=None, settings=None):
+        ended = self.timer_service.advance(kind, action, settings)
         if self.editing and self.widget == "pomodoro":
-            if pomodoro_done:
+            if "pomodoro" in ended:
                 self.refresh_timer_preview()
             if not self.hidden and self.notice_timer is None:
                 self.show_pomodoro_progress()
-        self.poll_ringtone(countdown_done, pomodoro_done)
+        self.poll_ringtone(ended.get("countdown"), ended.get("pomodoro"))
+        if self.menu:
+            self.update_tray_status()
+
+    def update_tray_status(self):
+        for kind, timer in self.timers.items():
+            status = "计时中" if timer.running else "已暂停" if timer.started else "待开始"
+            if kind == "pomodoro":
+                status = f"{PHASE_NAMES[timer.phase]} · {status}"
+            elif timer.seconds_left == 0:
+                status = "已结束"
+            detail = f"{status}  {format_time(timer.seconds_left)}"
+            if detail != self.tray_status[kind].get():
+                self.tray_status[kind].set(detail)
+
+    def poll(self):
+        self.update_timers()
         if not self.hidden:
             now = monotonic()
             if (self.widget in self.timers and self.topmost and not self.editing and self.menu is None
@@ -615,15 +623,10 @@ class DeskHint(InlineTextEditing):
     def activate_content(self, _event):
         timer = self.timers.get(self.widget)
         if timer is not None and not self.editing:
-            if self.widget == "pomodoro" and self.ringtone.active:
-                self.ringtone.stop()
-                self.refresh_note()
+            if self.widget == "pomodoro" and self.alarms.active:
+                self.stop_alarm()
                 return
-            if timer.running and not timer.seconds_left:
-                # Finish the phase the user still sees, without toggling the next one.
-                self.poll()
-                return
-            timer.toggle()
+            self.update_timers(self.widget, "toggle")
             self.refresh_note()
 
     def refresh_note(self, *, force=False, resize=True):
@@ -652,7 +655,7 @@ class DeskHint(InlineTextEditing):
                 if style == "mountain":
                     hint = f"{name} · {hint}"
                 name = "番茄钟 · " + name
-                if self.ringtone.active:
+                if self.alarms.active:
                     hint = "点击停止铃声"
             elif remaining == 0:
                 hint = "已结束 · 点击重新开始"
@@ -979,11 +982,8 @@ class DeskHint(InlineTextEditing):
             self.notify("保存失败，已保留修改", "danger")
             return
         if timer is not None:
-            timer.configure(timer_settings)
-            if reset_timer or start_timer:
-                timer.reset()
-            if start_timer:
-                timer.start()
+            action = "restart" if start_timer else "reset" if reset_timer else "configure"
+            self.update_timers(self.widget, action, timer_settings)
         self.finish_edit(saved=True)
 
     def cancel_edit(self, _event=None):
@@ -1065,7 +1065,13 @@ class DeskHint(InlineTextEditing):
         items: tuple[MenuItem | MenuHeading | None, ...]
         if tray:
             pomodoro = MenuItem("番茄钟…", partial(self.begin_edit, pomodoro=True), icon="timer")
-            items = (MenuHeading("组件", WIDGET_NAMES[self.widget]), pin, visibility, None, pomodoro, *text_blocks, None)
+            self.update_tray_status()
+            status = tuple(MenuHeading(WIDGET_NAMES[k], self.tray_status[k])
+                           for k, timer in self.timers.items() if timer.started or timer.phase.endswith("break"))
+            items = (MenuItem("停止铃声", self.stop_alarm, icon="silence"), None) if self.alarms.active else ()
+            if status:
+                items += (*status, None)
+            items += (MenuHeading("组件", WIDGET_NAMES[self.widget]), pin, visibility, None, pomodoro, *text_blocks, None)
             if modes:
                 items += (MenuHeading("显示方式"), *modes, None)
             return (*items, settings, None, quit_item)

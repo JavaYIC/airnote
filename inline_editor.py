@@ -50,7 +50,7 @@ class MenuItem(NamedTuple):
 
 class MenuHeading(NamedTuple):
     title: str
-    detail: str = ""
+    detail: str | tk.StringVar = ""
 
 
 class PopupMenu(tk.Toplevel):
@@ -532,7 +532,9 @@ class InlineTextEditing(ABC):
                 tk.Label(heading, text=item.title, font=FONT_SMALL, bg=theme["surface"],
                          fg=theme["muted"], padx=0, pady=0).pack(side="left")
                 if item.detail:
-                    tk.Label(heading, text=item.detail, font=FONT_SMALL, bg=theme["surface"],
+                    detail = ({"textvariable": item.detail} if isinstance(item.detail, tk.StringVar)
+                              else {"text": item.detail})
+                    tk.Label(heading, **detail, font=FONT_SMALL, bg=theme["surface"],
                              fg=theme["accent_ink"], padx=0, pady=0).pack(side="right")
                 continue
             base, ink = theme["surface"], theme["text"]

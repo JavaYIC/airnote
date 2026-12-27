@@ -189,3 +189,36 @@ class Timer:
             self.phase = "focus"
         self.reset()
         return completed
+
+
+class TimerService:
+    """Settle both clocks before applying a command, independent of the UI loop."""
+
+    def __init__(self, saved, *, clock=monotonic):
+        preferences = timer_preferences(saved)
+        self.clocks = {kind: Timer(kind, preferences, clock=clock) for kind in ("countdown", "pomodoro")}
+
+    def advance(self, kind=None, action=None, settings=None):
+        if action not in (None, "toggle", "configure", "reset", "restart"):
+            raise ValueError("Unknown timer command")
+        if action and kind not in self.clocks:
+            raise ValueError("Missing timer")
+        ended = {name: phase for name, timer in self.clocks.items() if (phase := timer.tick())}
+        if not action:
+            return ended
+        timer = self.clocks[kind]
+        if action == "toggle":
+            # A click on the last displayed second acknowledges the old phase.
+            # Never pause an automatic break which the user hasn't seen yet.
+            if kind not in ended:
+                timer.toggle()
+                if phase := timer.tick():
+                    ended[kind] = phase
+        else:
+            if settings is not None:
+                timer.configure(settings)
+            if action in ("reset", "restart"):
+                timer.reset()
+            if action == "restart":
+                timer.start()
+        return ended

@@ -143,3 +143,40 @@ class RingtonePlayer:
         result = self.preview, self._failed.is_set()
         self.stop()
         return result
+
+
+class AlarmManager:
+    """Deliver independent clock completions without blocking the Tk thread."""
+
+    def __init__(self, player, chime, *, clock=monotonic):
+        self.player = player
+        self.chime = chime
+        self.clock = clock
+        self.pending = None
+
+    @property
+    def active(self):
+        return self.pending is not None or self.player.active
+
+    def stop(self):
+        self.pending = None
+        self.player.stop()
+
+    def update(self, countdown_done, pomodoro_done, path):
+        finished = self.player.poll()
+        if finished == (False, True):
+            self.chime()
+        if countdown_done:
+            self.chime()
+        if pomodoro_done:
+            self.player.stop()
+            # Two MessageBeep calls in the same tick can mask one another.
+            self.pending = (self.clock() + (.65 if countdown_done else 0), path)
+        if self.pending and self.clock() >= self.pending[0]:
+            _, path = self.pending
+            self.pending = None
+            if path:
+                self.player.play(path)
+            else:
+                self.chime()
+        return finished

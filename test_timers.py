@@ -3,6 +3,7 @@ import unittest
 from timers import (
     Timer,
     TimerInputError,
+    TimerService,
     format_time,
     parse_timer_fields,
     timer_preferences,
@@ -23,6 +24,21 @@ class Clock:
 class TimerTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
+
+    def test_command_settles_both_expiries_before_applying_a_new_schedule(self):
+        for action, running, remaining in (("configure", True, 295), ("reset", False, 600),
+                                           ("restart", True, 600), ("toggle", True, 295)):
+            with self.subTest(action=action):
+                service = TimerService({"countdown_seconds": 1500}, clock=self.clock)
+                for timer in service.clocks.values():
+                    timer.start()
+                self.clock.advance(1505)
+                ended = service.advance("pomodoro", action, {"short_break_seconds": 600})
+                self.assertEqual(ended, {"countdown": "countdown", "pomodoro": "focus"})
+                self.assertEqual(service.advance(), {})
+                p = service.clocks["pomodoro"]
+                self.assertEqual((p.phase, p.completed_focus, p.running, p.seconds_left),
+                                 ("short_break", 1, running, remaining))
 
     def test_countdown_pauses_resumes_and_finishes_only_once(self):
         timer = Timer("countdown", {"countdown_seconds": 10}, clock=self.clock)
