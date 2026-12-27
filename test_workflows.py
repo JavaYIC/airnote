@@ -540,6 +540,81 @@ class DesktopFlows(unittest.TestCase):
         self.assertTrue(data["profiles"]["anki.exe"]["text"].endswith("应用专属"))
         self.assertEqual(data["fallback"], initial_config()["fallback"])
 
+    def test_edit_refreshes_a_fast_app_switch_but_does_not_retarget_the_draft(self):
+        h = self.start(mode="application", fallback="通用", profiles={
+            "a.exe": {"name": "A", "text": "甲"}, "b.exe": {"name": "B", "text": "乙"}})
+        self.foreground.return_value = {"process": "a.exe"}
+        h.poll()
+        self.foreground.return_value = {"process": "b.exe"}
+        h.hotkey.take_edit_request.return_value = True
+        h.poll_visibility()
+        self.assertEqual((h.edit_target, h.editor.get("1.0", "end-1c")), ("b.exe", "乙"))
+        self.foreground.return_value = {"process": "a.exe"}
+        h.poll()
+        h.editor.insert("end-1c", "改")
+        h.save_edit()
+        data = load_config(self.path)
+        self.assertEqual(data["profiles"]["a.exe"]["text"], "甲")
+        self.assertEqual(data["profiles"]["b.exe"]["text"], "乙改")
+        self.foreground.return_value = None  # Our own window
+        h.poll()
+        self.assertEqual(h.display_text, "甲")
+        self.foreground.return_value = {}  # External app with inaccessible process metadata
+        h.poll()
+        self.assertEqual(h.display_text, "通用")
+
+    def test_hotkey_obeys_current_window_stack_order(self):
+        h = self.start(text_blocks={name: {**new_text_block(name * 5), "position": [260, 340]}
+                                    for name in ("a", "b")})
+        for name in ("a", "b", "a"):
+            top = h.blocks.windows[name]
+            top.root.lift()
+            self.root.update()
+            self.assertIs(h.blocks.block_at(265, 346), top)
+        h.toggle_hidden()
+        self.assertIsNone(h.blocks.block_at(265, 346))
+
+    def test_tray_context_menu_never_commits_a_pending_edit(self):
+        h = self.start()
+        before = self.path.read_bytes()
+        for timer in (False, True):
+            h.begin_edit(pomodoro=timer)
+            if timer:
+                h.timer_fields["focus_seconds"].set("42")
+            else:
+                h.editor.insert("end-1c", "未保存")
+            h.open_tray_menu(400, 250)
+            self.root.update()
+            self.assertIsNotNone(h.menu)
+            self.assertTrue(h.editing)
+            self.assertEqual(self.path.read_bytes(), before)
+            h.close_menu()
+            h.cancel_edit()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_new_blocks_are_independent_until_saved_and_escape_removes_only_the_draft(self):
+        h = self.start()
+        before = self.path.read_bytes()
+        one, two = h.blocks.add(), h.blocks.add()
+        self.assertEqual(self.path.read_bytes(), before)
+        one.editor.replace("1.0", "end-1c", "已确认")
+        h.toggle_hidden()
+        h.show_overlay()
+        self.assertTrue(two.root.winfo_ismapped())
+        with patch("app.save_config", side_effect=OSError("只读")), patch("app.messagebox.showerror"):
+            one.save_edit()
+        self.assertTrue(one.editing)
+        self.assertEqual(self.path.read_bytes(), before)
+        one.save_edit()
+        self.assertEqual(list(load_config(self.path)["text_blocks"]), [one.key])
+        two.editor.focus_force()
+        self.root.update()
+        two.editor.event_generate("<Escape>")
+        self.root.update()
+        self.assertNotIn(two.key, h.blocks.windows)
+        self.assertFalse(h.blocks.drafts)
+        self.assertEqual(load_config(self.path)["text_blocks"][one.key]["text"], "已确认")
+
     def test_preview_can_be_reset_from_keyboard_and_undo_history_is_released(self):
         h = self.start(text_effect="jelly")
         h.begin_edit()

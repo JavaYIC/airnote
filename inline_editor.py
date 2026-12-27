@@ -584,7 +584,7 @@ class InlineTextEditing(ABC):
         menu.bind("<Escape>", lambda _event: self.close_menu())
         menu.bind("<Down>", lambda _event: navigate(1))
         menu.bind("<Up>", lambda _event: navigate(-1))
-        if self.editing_text:
+        if self.editing_text and above is not None:
             menu.bind("<Button-3>", self.save_on_right_click)
         menu.update_idletasks()
         height = panel.winfo_reqheight() + 2 * inset

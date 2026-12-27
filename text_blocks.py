@@ -1,6 +1,7 @@
 """Independent floating text blocks sharing the inline editor."""
 import tkinter as tk
 import tkinter.font as tkfont
+from collections import ChainMap
 from functools import partial
 from tkinter import messagebox, ttk
 from uuid import uuid4
@@ -184,7 +185,7 @@ class TextBlock(InlineTextEditing):
             return
         self.close_menu()
         self.measure_inline_text()
-        if self.collection.update(self.key, text=self.editor.get("1.0", "end-1c"),
+        if self.collection.update(self.key, commit=True, text=self.editor.get("1.0", "end-1c"),
                                   font_family=self.edit_font, text_effect=self.edit_effect,
                                   text_color=self.edit_color, widget_scale=round(self.edit_scale.get(), 2),
                                   position=list(self.position)):
@@ -200,6 +201,9 @@ class TextBlock(InlineTextEditing):
         if not saved:
             self.position = self.edit_original_position
         self.end_inline_text()
+        if not saved and self.key in self.collection.drafts:
+            self.collection.discard(self.key)
+            return
         self.root.attributes("-alpha", self.config["opacity"])
         self.content.pack(fill="both", expand=True)
         self.render_saved()
@@ -243,19 +247,31 @@ class TextBlocks:
     def __init__(self, owner):
         self.owner = owner
         self.windows = {}
+        self.drafts = {}
         self.manager = None
 
     @property
-    def records(self):
+    def saved(self):
         return self.owner.config["text_blocks"]
+
+    @property
+    def records(self):
+        # Drafts participate in showing, hiding and managing windows, but no
+        # unrelated settings save can accidentally commit a placeholder.
+        return ChainMap(self.drafts, self.saved) if self.drafts else self.saved
 
     def _persist(self, records):
         parent = self.manager.window if self.manager is not None else self.owner.root
         return self.owner.persist({**self.owner.config, "text_blocks": records}, parent=parent)
 
-    def update(self, key, **changes):
-        if not self._persist({**self.records, key: {**self.records[key], **changes}}):
+    def update(self, key, *, commit=False, **changes):
+        record = {**self.records[key], **changes}
+        if key in self.drafts and not commit:
+            self.drafts[key] = record
+        elif not self._persist({**self.saved, key: record}):
             return False
+        else:
+            self.drafts.pop(key, None)
         self.refresh_manager()
         return True
 
@@ -268,8 +284,7 @@ class TextBlocks:
         key = uuid4().hex
         data = new_text_block("新建文字块")
         data["position"] = list(self.next_position())
-        if not self._persist({**self.records, key: data}):
-            return None
+        self.drafts[key] = data
         self.close_manager()
         self.owner.show_overlay()
         block = self.get_window(key)
@@ -301,12 +316,15 @@ class TextBlocks:
         warning = "未保存的修改也会丢失。" if block and block.editing else "移除后无法撤销。"
         if not messagebox.askyesno("移除文字块", f"移除「{label}」？\n{warning}", parent=parent, default="no"):
             return
-        records = {block_id: data for block_id, data in self.records.items() if block_id != key}
-        if self._persist(records):
-            if block is not None:
-                self.windows.pop(key)
-                block.destroy()
-            self.refresh_manager()
+        if key in self.drafts or self._persist({k: v for k, v in self.saved.items() if k != key}):
+            self.discard(key)
+
+    def discard(self, key):
+        self.drafts.pop(key, None)
+        block = self.windows.pop(key, None)
+        if block is not None:
+            block.destroy()
+        self.refresh_manager()
 
     def show_all(self):
         for key in self.records:
@@ -321,7 +339,18 @@ class TextBlocks:
             block.update_gear(x, y)
 
     def block_at(self, x, y):
-        return next((block for block in reversed(tuple(self.windows.values())) if block.contains_pointer(x, y)), None)
+        # Tk reports the current native stacking order, bottom to top. The main
+        # overlay is also a candidate, even when its text has transparent gaps.
+        candidates = {str(b.root): b for b in self.windows.values() if b.contains_pointer(x, y)}
+        if not candidates:
+            return None
+        root = self.owner.root
+        if root.winfo_ismapped():
+            left, top = root.winfo_rootx(), root.winfo_rooty()
+            if left <= x < left + root.winfo_width() and top <= y < top + root.winfo_height():
+                candidates[str(root)] = None
+        order = root.tk.splitlist(root.tk.call("wm", "stackorder", root))
+        return next((candidates[str(name)] for name in reversed(order) if str(name) in candidates), None)
 
     def apply_theme(self, theme):
         for block in self.windows.values():
@@ -462,6 +491,8 @@ class TextBlockManager:
         for index, key in enumerate(self.keys):
             block = self.collection.records[key]
             preview = " ".join(block["text"].split()) or "（空白文字块）"
+            if key in self.collection.drafts:
+                preview = "未保存 · " + preview
             label = _ellipsize(preview, max(12, text_width - 36), self.font)
             style = TEXT_EFFECT_NAMES.get(block["text_effect"], "普通文字")
             self.listing.item(str(index), text=label, values=(style, f'{block["widget_scale"]:.0%}  '))

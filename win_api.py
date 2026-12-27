@@ -146,12 +146,16 @@ def open_instance_mutex():
     return handle, already_running
 
 
-def application(hwnd, *, include_title=True):
+def _window_pid(hwnd):
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if not pid.value or pid.value == os.getpid():
+    return pid.value
+
+
+def _process_info(hwnd, pid, include_title):
+    if not pid or pid == os.getpid():
         return None
-    handle = kernel32.OpenProcess(0x1000, False, pid.value)
+    handle = kernel32.OpenProcess(0x1000, False, pid)
     if not handle:
         return None
     try:
@@ -166,13 +170,21 @@ def application(hwnd, *, include_title=True):
             user32.GetWindowTextW(hwnd, buffer, len(buffer))
             title = buffer.value.encode("utf-8", "replace").decode("utf-8")
         return {"process": os.path.basename(path.value).casefold(), "path": path.value,
-                "title": title, "pid": pid.value}
+                "title": title, "pid": pid}
     finally:
         kernel32.CloseHandle(handle)
 
 
 def foreground():
-    return application(user32.GetForegroundWindow(), include_title=False)
+    """None keeps the previous binding while our own editor has focus.
+
+    Unknown external processes must never inherit another application's note.
+    """
+    hwnd = user32.GetForegroundWindow()
+    pid = _window_pid(hwnd)
+    if pid == os.getpid():
+        return None
+    return _process_info(hwnd, pid, False) or {}
 
 
 def running_apps():
@@ -181,7 +193,7 @@ def running_apps():
     @callback_type
     def collect(hwnd, _):
         if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
-            app = application(hwnd)
+            app = _process_info(hwnd, _window_pid(hwnd), True)
             if app:
                 result[app["path"].casefold()] = app
         return True

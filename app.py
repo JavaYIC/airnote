@@ -423,10 +423,13 @@ class DeskHint(InlineTextEditing):
         self.toggle_menu(position=self.root.winfo_pointerxy(), choose_widget=True)
 
     def open_tray_menu(self, x, y):
-        if self.editing:
-            self.save_edit()
-            return
+        self.close_menu(restore_focus=False)
         self.toggle_menu(position=(x, y), tray=True)
+
+    def refresh_foreground(self):
+        current = win_api.foreground()
+        if current is not None:
+            self.current = current
 
     def poll_visibility(self):
         toggle, show = self.hotkey.check()
@@ -538,7 +541,7 @@ class DeskHint(InlineTextEditing):
                     for block in self.blocks.windows.values():
                         block.sync_motion(reduced)
             if self.widget == "text" and self.mode == "application":
-                self.current = win_api.foreground() or self.current
+                self.refresh_foreground()
             self.refresh_note()
 
     def poll_loop(self):
@@ -682,8 +685,10 @@ class DeskHint(InlineTextEditing):
         if self.editing:
             self.show_overlay()
             return
-        if self.hidden and self.widget == "text" and self.mode == "application":
-            self.current = win_api.foreground() or self.current
+        if self.widget == "text" and self.mode == "application":
+            # A hotkey can arrive between foreground polls. Snapshot the new
+            # target and its text together, then keep it fixed throughout editing.
+            self.refresh_foreground()
         self.refresh_note()
         self.edit_target = self.note_target()
         self.edit_original_position = self.position
@@ -1038,7 +1043,7 @@ class DeskHint(InlineTextEditing):
         if kind != self.widget and not self.save_appearance(widget=kind):
             return
         if not self.hidden and kind == "text" and self.mode == "application":
-            self.current = win_api.foreground() or self.current
+            self.refresh_foreground()
         self.show_overlay()
         self.reposition()
 
@@ -1060,7 +1065,7 @@ class DeskHint(InlineTextEditing):
             self.settings.lift()
             self.settings.focus_force()
             return
-        self.current = win_api.foreground() or self.current
+        self.refresh_foreground()
         self.settings = SettingsWindow(self, APP_NAME)
         self.settings.present()
 
