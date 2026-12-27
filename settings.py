@@ -305,6 +305,8 @@ class SettingsWindow(tk.Toplevel):
         footer.pack(fill="x", padx=EDGE, pady=MD)
         ttk.Button(footer, text="保存", style="Primary.Workbench.TButton", command=self.save).pack(side="right")
         ttk.Button(footer, text="关闭", style="Ghost.Workbench.TButton", command=self.close).pack(side="right", padx=(0, SM))
+        ttk.Button(footer, text="恢复备份…", style="Ghost.Workbench.TButton",
+                   command=owner.restore_backup).pack(side="left", padx=(0, SM))
         self.notice = self.label(footer, "", role="muted", font=FONT_SMALL)
         self.notice.pack(side="left", fill="x", expand=True, padx=(0, SM))
         grip = ttk.Sizegrip(footer_area, style="Workbench.TSizegrip")

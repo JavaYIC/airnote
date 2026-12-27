@@ -490,12 +490,33 @@ class DesktopFlows(unittest.TestCase):
         with patch("app.messagebox.showerror") as report:
             hint.save_edit()
             self.assertIn("其他地方", report.call_args.args[1])
+        draft = next((self.path.parent / "backups").glob("draft-*.json"))
+        self.assertIn("待保存", load_config(draft)["fallback"])
         self.assertTrue(hint.editing)
         self.assertIn("待保存", hint.editor.get("1.0", "end-1c"))
         hint.finish_edit()
         hint.quit()
         self.closed = True
         self.assertEqual(load_config(self.path)["fallback"], "另一份配置")
+
+    def test_manual_restore_protects_drafts_and_requires_confirmation(self):
+        h = self.start(fallback="旧内容")
+        h.save_appearance(fallback="新内容")
+        backup = next((self.path.parent / "backups").glob("auto-*.json"))
+        w = self.settings()
+        pending = h.blocks.add()
+        with patch("app.filedialog.askopenfilename", return_value=str(backup)) as pick, \
+                patch.object(w, "_message", side_effect=[False, True]):
+            h.restore_backup()
+            pick.assert_not_called()
+            pending.finish_edit()
+            h.restore_backup()
+            self.assertEqual(load_config(self.path)["fallback"], "新内容")
+            h.restore_backup()
+            self.closed = True
+        self.assertTrue(h.closed)
+        self.assertEqual(load_config(self.path)["fallback"], "旧内容")
+        self.assertIn("新内容", [load_config(p)["fallback"] for p in backup.parent.glob("auto-*.json")])
 
     def test_dirty_switch_close_and_save_preserve_block_and_future_fields(self):
         hint = self.start(profiles={"demo.exe": {"name": "示例", "text": "内容", "extra": "保留"}})

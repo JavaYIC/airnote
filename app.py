@@ -6,7 +6,7 @@ import winsound
 from functools import partial
 from pathlib import Path
 from time import monotonic
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import ImageTk
 
@@ -28,6 +28,7 @@ from overlay import GAP, TEXT_KEY, WIDTH, HintList, clock_renderer
 from pomodoro_controls import configure_dial_styles, dial_palette
 from pomodoro_panel import WIDTH as POMODORO_WIDTH
 from pomodoro_panel import PomodoroPanel
+from recovery import history_dir, read_or_recover, save_conflict, save_previous
 from ringtone import RingtonePlayer
 from settings import SettingsWindow, _png
 from settings_controls import configure_timer_styles, settings_palette
@@ -72,7 +73,11 @@ class DeskHint(InlineTextEditing):
         self.root = root
         root.iconbitmap(default=str(ICON))
         try:
-            self.config, self.config_revision = read_config(CONFIG_PATH)
+            loaded = read_or_recover(CONFIG_PATH, self.confirm_recovery)
+            if loaded is None:
+                root.destroy()
+                return
+            self.config, self.config_revision = loaded
         except (OSError, ValueError) as error:
             messagebox.showerror("配置无法读取", f"请修正或移走原配置后重启。\n{CONFIG_PATH}\n\n{error}")
             root.destroy()
@@ -274,14 +279,65 @@ class DeskHint(InlineTextEditing):
     def persist(self, updated, *, report=True, parent=None):
         """Publish the in-memory snapshot only after a successful disk write."""
         try:
-            revision = save_config(CONFIG_PATH, updated, expected_revision=self.config_revision)
+            revision = save_config(CONFIG_PATH, updated, expected_revision=self.config_revision,
+                                   before_replace=save_previous)
         except (OSError, ValueError) as error:
             self.save_error = str(error)
+            if isinstance(error, ConfigConflict):
+                try:
+                    copy_path = save_conflict(CONFIG_PATH, updated)
+                    self.save_error += (f"\n本次修改已另存为草稿：\n{copy_path}\n\n"
+                                        "重启后可在「设置 → 恢复备份」选择这份草稿。恢复会替换整份配置。")
+                except (OSError, ValueError) as copy_error:
+                    self.save_error += f"\n草稿另存失败，请先手动复制本次修改。\n{copy_error}"
             if report or isinstance(error, ConfigConflict):
                 messagebox.showerror("保存失败", self.save_error, parent=parent or self.settings or self.root)
             return False
         self.config, self.config_revision = updated, revision
         return True
+
+    def confirm_recovery(self, error, backup):
+        return messagebox.askyesno("恢复 NotePop 配置",
+                                   f"{error}\n\n是否从最近的有效备份恢复？\n{backup.name}\n"
+                                   "损坏的原文件会单独保留。选「否」将退出，不改动文件。",
+                                   default="no", parent=self.root)
+
+    def restore_backup(self):
+        window = self.settings
+        if not window:
+            return
+
+        def ready():
+            if self.editing or window.dirty or window.editor.edit_modified() or any(
+                    block.editing for block in self.blocks.windows.values()):
+                window.show_notice("请先保存或取消正在编辑的内容", "danger")
+                return False
+            if any(clock.started for clock in self.timers.values()) or self.ringtone.active:
+                window.show_notice("请先结束或重置计时并停止铃声", "danger")
+                return False
+            return True
+
+        if not ready():
+            return
+        filename = filedialog.askopenfilename(parent=window, title="选择配置备份或冲突草稿",
+                                              initialdir=str(history_dir(CONFIG_PATH)),
+                                              filetypes=[("NotePop 配置", "*.json")])
+        if not filename or window is not self.settings:
+            return
+        try:
+            data, revision = read_config(filename)
+            if revision is None:
+                raise ValueError("该文件已不存在")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("无法恢复", str(error), parent=window)
+            return
+        if not window._message("恢复整份配置？",
+                               f"将使用「{Path(filename).name[:70]}」中的便签、文字块、绑定和设置。"
+                               "当前配置会先备份。恢复后程序将退出，重新打开即可使用。",
+                               "恢复并退出", confirm=True):
+            return
+        if window is self.settings and ready() and self.persist(data, parent=window):
+            self.root.destroy()
 
     def apply_palette(self, theme):
         self.visual_theme = theme

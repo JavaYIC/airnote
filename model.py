@@ -1,5 +1,6 @@
 """Local configuration and application bindings; no UI dependencies."""
 import json
+import math
 import ntpath
 import os
 import tempfile
@@ -41,6 +42,10 @@ class ConfigError(ValueError):
 
 class ConfigConflict(ConfigError):
     """The user or another copy of the application changed the file."""
+
+
+class UnsupportedConfig(ConfigError):
+    """Do not offer to roll a document from a newer version back automatically."""
 
 
 def initial_config():
@@ -116,9 +121,37 @@ def _normalize_text_blocks(blocks):
     }
 
 
+def _check_json(value, field="配置"):
+    """Unknown fields must also survive a strict UTF-8 JSON round trip."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not _valid_text(key):
+                raise ConfigError(f"{field} 中有无效字段名")
+            _check_json(item, f"{field}.{key[:60]}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_json(item, f"{field}[{index}]")
+    elif isinstance(value, str):
+        if not _valid_text(value):
+            raise ConfigError(f"{field} 中有无效字符")
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ConfigError(f"{field} 中的数值超出范围")
+    elif value is not None and type(value) not in (bool, int):
+        raise ConfigError(f"{field} 的值无法保存")
+
+
 def validate(data):
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        if isinstance(data, dict) and type(data.get("version")) is int and data["version"] > 1:
+            raise UnsupportedConfig("配置来自更新的版本，请使用相应版本打开")
         raise ConfigError("不支持的配置格式")
+    try:
+        _check_json(data)
+    except RecursionError as error:
+        raise ConfigError("配置嵌套层级过多") from error
+    if data.get("pomodoro_mp3") is not None and not isinstance(data["pomodoro_mp3"], str):
+        raise ConfigError("pomodoro_mp3 应为铃声路径")
     if not _valid_text(data.get("fallback")):
         raise ConfigError("通用内容格式错误")
     if not _valid_text(data.get("theme", DEFAULT_THEME)):
@@ -187,6 +220,10 @@ def read_config(path):
     raw = _read_bytes(path)
     if raw is None:
         return initial_config(), None
+    return decode_config(raw), _revision(raw)
+
+
+def decode_config(raw):
     try:
         data = validate(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_fields))
     except UnicodeDecodeError as error:
@@ -195,6 +232,10 @@ def read_config(path):
         raise ConfigError(f"配置格式错误，请检查第 {error.lineno} 行第 {error.colno} 列") from error
     except RecursionError as error:
         raise ConfigError("配置嵌套层级过多") from error
+    except ConfigError:
+        raise
+    except ValueError as error:
+        raise ConfigError("配置包含无法读取的数值") from error
     data["font_family"] = normalize_font_family(data.get("font_family"))
     data["text_effect"] = normalize_text_effect(data.get("text_effect"))
     data["text_color"] = normalize_text_color(data.get("text_color"))
@@ -207,25 +248,44 @@ def read_config(path):
         for profile in data["profiles"].values():
             if profile["text"] == LEGACY_ANKI_TEXT:
                 profile["text"] = ANKI_TEXT
-    return data, _revision(raw)
+    return data
 
 
 def load_config(path):
     return read_config(path)[0]
 
 
-def save_config(path, data, *, expected_revision=...):
-    """Replace a complete, flushed document. Never truncate the current file."""
+def encode_config(data):
     validate(data)
     data = {**data, "font_family": normalize_font_family(data.get("font_family")),
             "text_effect": normalize_text_effect(data.get("text_effect")),
             "text_color": normalize_text_color(data.get("text_color")),
             "text_blocks": _normalize_text_blocks(data.get("text_blocks", {}))}
-    path = Path(path)
-    raw = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    try:
+        return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError) as error:
+        raise ConfigError("配置内容超出可保存范围") from error
+
+
+def save_config(path, data, *, expected_revision=..., before_replace=None):
+    """Verify the revision before taking a backup, and again before publishing."""
+    raw = encode_config(data)
     revision = _revision(raw)
-    if expected_revision == revision and _revision(_read_bytes(path)) == revision:
-        return revision
+    if expected_revision is not ...:
+        previous = _read_bytes(path)
+        if _revision(previous) != expected_revision:
+            raise ConfigConflict("配置文件已在其他地方更改。原文件未覆盖。")
+        if expected_revision == revision:
+            return revision
+        if previous is not None and before_replace:
+            before_replace(path, previous)
+    atomic_write(path, raw, expected_revision=expected_revision)
+    return revision
+
+
+def atomic_write(path, raw, *, expected_revision=...):
+    """Replace a complete, flushed document. Never truncate the current file."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -236,13 +296,12 @@ def save_config(path, data, *, expected_revision=...):
             stream.flush()
             os.fsync(stream.fileno())
         if expected_revision is not ... and _revision(_read_bytes(path)) != expected_revision:
-            raise ConfigConflict("配置文件已在其他地方更改。请先复制本次修改，重启后再编辑。")
+            raise ConfigConflict("配置文件已在其他地方更改。原文件未覆盖。")
         os.replace(temporary, path)
         temporary = None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return revision
 
 
 def binding_key(raw):
