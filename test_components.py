@@ -89,6 +89,34 @@ class ComponentWindows(unittest.TestCase):
         self.assertEqual(h.display_text, "日常提醒")
         self.assertEqual(views(load_config(self.flow.path))["pomodoro"]["position"], [x + 34, y])
 
+    def test_reused_editor_uses_companions_monitor_before_first_resize(self):
+        # Two logical work areas on one CI desktop. The reusable HWND still lives
+        # in the left area when the user selects the other component's gear.
+        def work_area(widget=None, *, point=None):
+            if point is None:
+                point = win_api.window_position(widget) if widget else (0, 0)
+            return (0, 0, 512, 960) if point[0] < 512 else (512, 0, 1552, 820)
+
+        with patch.object(win_api, "work_area", side_effect=work_area):
+            h = self.start(position=[36, 80], widget_layouts={
+                "text": {}, "countdown": {"position": [564, 86]}, "pomodoro": {"position": [578, 190]},
+            })
+            self.root.update()
+            original = views(h.config)
+            for kind in ("countdown", "pomodoro"):
+                h.begin_edit(kind=kind)
+                self.root.update()
+                self.assertEqual(win_api.window_position(self.root), tuple(original[kind]["position"]))
+                self.assertEqual(h.monitor_width, 1040 - 16)
+                if kind == "countdown":
+                    h.save_edit()
+                else:
+                    h.finish_edit()
+                self.root.update()
+                self.assertEqual(views(h.config), original)
+                self.assertEqual(win_api.window_position(self.root), (36, 80))
+                self.assertEqual(h.desktop.windows[kind].position, tuple(original[kind]["position"]))
+
     def test_timer_hint_relayout_keeps_input_until_the_next_frame(self):
         h = self.start(widget="countdown")
         layer = h.content.raster.layer

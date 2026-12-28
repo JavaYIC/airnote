@@ -436,12 +436,14 @@ class DeskHint(InlineTextEditing):
         self.fit_monitor(*self.position, repaint=True)
         win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
 
+    def _monitor_limits(self, area):
+        left, top, right, bottom = area
+        return max(200, right - left - 16), max(102, min(520, bottom - top - EDITOR_CHROME - 20))
+
     def fit_monitor(self, x, y, *, repaint=False, anchored=False, scale=None):
         area = win_api.work_area(self.root) if anchored else win_api.work_area(point=(x, y))
-        left, top, right, bottom = area
-        self.monitor_width = max(200, right - left - 16)
+        self.monitor_width, max_content = self._monitor_limits(area)
         width = min(self.preferred_width(scale), self.monitor_width)
-        max_content = max(102, min(520, bottom - top - EDITOR_CHROME - 20))
         if (width, max_content) != (self.width, self.max_content) or repaint:
             self.width, self.max_content = width, max_content
             if self.editing_text:
@@ -479,7 +481,10 @@ class DeskHint(InlineTextEditing):
         if self.content.dragging_gear or not self.root.winfo_ismapped():
             return
         if self.position is not None:
-            self.position = win_api.clamp_window(self.root, *self.position, width, height, margin=4, anchored=True)
+            # The shared editor's HWND may still be on the previous component's
+            # monitor. The target anchor is already known before the first resize.
+            area = win_api.work_area(point=self.position)
+            self.position = win_api.clamp_to_area(area, *self.position, width, height, margin=4)
             win_api.place_window(self.root, *self.position)
             self.follow_format_bar(*self.position)
 
@@ -788,6 +793,7 @@ class DeskHint(InlineTextEditing):
             position = companion.position if companion else self.view_config.get("position")
             if position:
                 self.position = tuple(position)
+                self.monitor_width, self.max_content = self._monitor_limits(win_api.work_area(point=self.position))
             self.content.set_scale(self.widget_scale, reflow=False)
             self.width = min(self.preferred_width(), self.monitor_width)
         if self.widget == "text" and self.mode == "application":
