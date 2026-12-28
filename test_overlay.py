@@ -2,9 +2,13 @@
 import tkinter as tk
 import unittest
 from itertools import pairwise
+from unittest.mock import patch
+
+from PIL import Image
 
 from comic_text import draw_comic_text
 from overlay import WIDTH, HintList
+from raster_surface import RasterFrame, RasterSurface
 from themes import THEMES, get_theme
 
 
@@ -17,6 +21,28 @@ class OverlayLayoutTests(unittest.TestCase):
 
     def tearDown(self):
         self.root.destroy()
+
+    def test_raster_maps_first_frame_and_recovers_without_resizing(self):
+        canvas = tk.Canvas(self.root, width=72, height=36)
+        canvas.pack()
+        surface = RasterSurface(canvas)
+        self.root.update_idletasks()
+        frame = Image.new("RGBA", (32, 12), "#237876")
+        surface.present([RasterFrame(0, 0, frame)])
+        self.assertIsNone(surface.job)
+        with patch("win_api.paint_layered", return_value=False) as paint:
+            self.root.deiconify()
+            self.root.update()
+            paint.assert_called()
+            self.assertIsNotNone(surface.fallback_photo)
+            self.assertFalse(surface.layer.visible)
+        self.root.withdraw()
+        self.root.update()
+        self.root.deiconify()
+        self.root.update()
+        self.assertTrue(surface.layer.visible)
+        self.assertIsNone(surface.fallback_photo)
+        self.assertEqual(surface.frames[0].frame, frame)
 
     def test_wrapped_keys_and_descriptions_stay_inside_rows(self):
         height = self.card.render(

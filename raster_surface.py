@@ -219,6 +219,9 @@ class RasterSurface:
         self.fallback_item = self.fallback_photo = None
         self.owner_binding = self.owner.bind("<Configure>", self._owner_moved, add="+")
         canvas.bind("<Configure>", self._viewport_changed, add="+")
+        # A first frame can arrive while Tk is still mapping the canvas, or
+        # while a hidden surface keeps the same geometry. Neither guarantees a resize.
+        canvas.bind("<Map>", self._viewport_changed, add="+")
         canvas.bind("<Unmap>", lambda _event: self.hide(), add="+")
         canvas.bind("<Destroy>", self._destroy, add="+")
 

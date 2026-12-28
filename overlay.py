@@ -127,7 +127,7 @@ class HintList(tk.Canvas):
                                                     "glitch": GlitchText(self)}
         self.animate_effect = True
         self.bind("<MouseWheel>", self._scroll)
-        self.bind("<Map>", lambda _event: self.resume_effect())
+        self.bind("<Map>", lambda _event: self.resume_effect(), add="+")
         self.bind("<Unmap>", self._unmap, add="+")
         self.bind("<Destroy>", lambda _event: self.clear_effects(), add="+")
 
