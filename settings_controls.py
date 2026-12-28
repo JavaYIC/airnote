@@ -12,15 +12,26 @@ def _ellipsize(text, width, font, *, middle=False):
     width = max(1, (width - 3) * 16 // 17)
     if len(text) > 1024:
         text = text[:512] + "…" + (text[-511:] if middle else "")
-    if font.measure(text) <= width:
-        return text
+    # Measuring long runs with fallback fonts is expensive on Windows. Find a
+    # prefix that already overflows before measuring the rest of the label.
+    last = len(text)
+    probe = 16
+    while probe < len(text):
+        if font.measure(text[:probe]) > width:
+            # Middle truncation keeps only half of the prefix on the left.
+            last = min(last, 2 * probe if middle else probe)
+            break
+        probe *= 2
+    else:
+        if font.measure(text) <= width:
+            return text
 
     def abbreviated(length):
         if middle:
             return text[:(length + 1) // 2] + "…" + text[len(text) - length // 2:]
         return text[:length] + "…"
 
-    start, last = 0, len(text)
+    start = 0
     while start < last:
         length = (start + last + 1) // 2
         if font.measure(abbreviated(length)) <= width:

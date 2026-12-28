@@ -8,12 +8,30 @@ import app
 import test_workflows as workflows
 import win_api
 from book_clock import CLOCK_PALETTES
+from component_page import ComponentPage
 from countdown_panel import COLORS, STYLES
 from desktop_layout import Builtin, views
 from hover_gear import HOLD_SECONDS, WM_MOUSEMOVE
 from model import ConfigError, load_config, new_text_block, validate
 from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL
+from settings_controls import _ellipsize
 from test_ui import descendants
+
+
+class LabelSizing(unittest.TestCase):
+    def test_narrow_rows_bound_text_measurements_and_preserve_filename_endings(self):
+        lengths = []
+
+        def measure(text):
+            lengths.append(len(text))
+            return len(text) * 8
+
+        font = SimpleNamespace(measure=measure)
+        label = "目录" * 450 + "程序.exe"
+        self.assertEqual(_ellipsize(label, 88, font), label[:9] + "…")
+        self.assertEqual(_ellipsize(label, 88, font, middle=True), label[:5] + "…" + label[-4:])
+        self.assertLessEqual(max(lengths), 32)
+        self.assertEqual(_ellipsize("短标题.exe", 88, font, middle=True), "短标题.exe")
 
 
 class ComponentWindows(unittest.TestCase):
@@ -320,6 +338,37 @@ class ComponentWindows(unittest.TestCase):
         self.assertEqual(views(saved)["pomodoro"]["opacity"], 1)
         self.assertEqual(views(saved)["text"]["opacity"], .75)
         self.assertEqual(saved["text_blocks"]["text"]["opacity"], .75)
+
+    def test_long_list_measures_visible_labels_and_invalidates_changes(self):
+        blocks = {f"r{i}": {**new_text_block(str(i) + " 便签 NotePop ⭐" * 80), "visible": False}
+                  for i in range(100)}
+        h = self.start(text_blocks=blocks)
+        with patch("component_page._ellipsize", wraps=_ellipsize) as measure:
+            h.blocks.open_manager()
+            self.root.update()
+            m: ComponentPage = workflows.require(h.blocks.manager)
+            self.assertLess(measure.call_count, len(blocks) // 2)
+            m.select("r99")
+            self.root.update()
+            iid, = m.listing.selection()
+            self.assertTrue(m.listing.bbox(iid))
+            wide = m.listing.item(iid, "text")
+            self.assertTrue(wide.startswith("99 ") and wide.endswith("…"))
+            m.window.geometry("548x430")
+            self.root.update()
+            m.select("r99")
+            self.root.update()
+            self.assertLess(len(m.listing.item(iid, "text")), len(wide))
+            measure.reset_mock()
+            m.pin_button.invoke()
+            self.root.update()
+            self.assertFalse(any(call.args[0].startswith("99 ") for call in measure.call_args_list))
+            self.assertTrue(h.blocks.update("r99", text="更新后的文字"))
+            self.root.update()
+            self.assertEqual(m.listing.item(iid, "text"), "更新后的文字")
+            self.assertEqual(m.selected(), "r99")
+            self.assertFalse(h.blocks.windows)
+            self.assertFalse(any(name.startswith("99 ") for _, name in m.row_titles))
 
     def test_unsaved_binding_draft_survives_component_changes(self):
         h = self.start(text_blocks={"k": new_text_block("额外")})

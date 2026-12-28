@@ -24,6 +24,8 @@ class ComponentPage:
         self.blocks = self.owner.blocks
         self.keys: list[Builtin | str] = []
         self.timer_rows: dict[str, str] = {}
+        self.row_titles: dict[tuple[int, str], str] = {}
+        self.pending_titles: dict[int, tuple[int, str]] = {}
         self.icons: dict = {}
         self.popup = None
         self.last_alarm = False
@@ -68,7 +70,7 @@ class ComponentPage:
             tree.column(name, width=width, minwidth=width, stretch=False)
         self.scroll = ttk.Scrollbar(rows, command=tree.yview, style="Workbench.Vertical.TScrollbar")
         self.scroll.grid(row=1, column=1, sticky="ns")
-        tree.configure(yscrollcommand=partial(sync_scrollbar, self.scroll))
+        tree.configure(yscrollcommand=self.scroll_rows)
         tree.grid(row=1, column=0, sticky="nsew")
         for event, command in (("<<TreeviewSelect>>", self.update_actions), ("<Configure>", self.layout),
                                ("<Double-Button-1>", self.double_click), ("<Return>", self.edit_selected),
@@ -105,6 +107,8 @@ class ComponentPage:
         if self.popup and self.owner.menu is self.popup:
             self.owner.close_menu(restore_focus=False)
         self.icons.clear()
+        self.row_titles.clear()
+        self.pending_titles.clear()
 
     def focus_list(self):
         (self.listing if self.keys else self.add_button).focus_force()
@@ -136,8 +140,10 @@ class ComponentPage:
         self.global_button.configure(text="恢复显示" if h.hidden else "临时隐藏全部")
         self.global_button.state(("!disabled",) if h.hidden or count else ("disabled",))
         self.timer_rows.clear()
+        self.pending_titles.clear()
         self.listing.delete(*self.listing.get_children())
         if not self.keys:
+            self.row_titles.clear()
             self.labels.grid_remove()
             self.listing.grid_remove()
             self.scroll.grid_remove()
@@ -159,6 +165,10 @@ class ComponentPage:
     def layout(self, _event=None):
         tree = self.listing
         width = max(120, tree.winfo_width() - 298)
+        self.pending_titles.clear()
+        # Keep only the current rows and width. A pin or visibility change
+        # shouldn't cause Tk to remeasure every unchanged multilingual label.
+        titles: dict[tuple[int, str], str] = {}
         for label, x in zip(self.columns, (SM, width, width + 168, width + 240)):
             label.place(x=x, y=0)
         for index, key in enumerate(self.keys):
@@ -178,8 +188,35 @@ class ComponentPage:
                          else TEXT_EFFECT_NAMES.get(record.get("text_effect"), "普通文字"))
             visible = ("隐藏" if not record.get("visible", True) else "临时隐藏" if self.owner.hidden else "显示")
             name = " ".join(name[:1024].split()) or "（空白文字）"
-            tree.item(str(index), text=_ellipsize(name, width - 42, self.font), image=self.icons[kind],
+            token = (width, name)
+            if token in self.row_titles:
+                title = titles[token] = self.row_titles[token]
+            else:
+                self.pending_titles[index] = token
+                title = name if len(name) <= 16 else name[:16] + "…"
+            tree.item(str(index), text=title, image=self.icons[kind],
                       values=(state, visible, f'{record["widget_scale"]:.0%}'))
+        self.row_titles = titles
+        self.measure_visible_rows(*tree.yview())
+
+    def scroll_rows(self, first, last):
+        sync_scrollbar(self.scroll, first, last)
+        self.measure_visible_rows(float(first), float(last))
+
+    def measure_visible_rows(self, first, last):
+        # This tree is flat with equal-height rows. Prefetch a row on each
+        # side so even partially visible labels are ready when scrolling.
+        if not self.pending_titles or not self.listing.winfo_ismapped():
+            return
+        count = len(self.keys)
+        for index in range(max(0, int(first * count) - 1), min(count, int(last * count) + 2)):
+            token = self.pending_titles.pop(index, None)
+            if token is None:
+                continue
+            if token not in self.row_titles:
+                width, name = token
+                self.row_titles[token] = _ellipsize(name, width - 42, self.font)
+            self.listing.item(str(index), text=self.row_titles[token])
 
     def tick(self):
         """Reuse the app poll. A second changing must never rebuild or scroll the list."""
