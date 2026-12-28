@@ -1,0 +1,6 @@
+# Developer tools for Windows x64 on CPython 3.13, never imported by NotePop.
+-r requirements-build.txt
+ruff==0.17.7
+mypy==1.14.1
+mypy-extensions==1.2.0
+typing-extensions==4.16.0
