@@ -17,7 +17,7 @@ from pomodoro_controls import (
 from pomodoro_dial import FADER_HEIGHT, MinuteFader
 from popup_shadow import PopupShadow
 from ringtone import local_mp3
-from settings_controls import invoke_on_return
+from settings_controls import invoke_on_return, watch_write
 from themes import FONT_BODY, FONT_SMALL, POMODORO_STYLES
 from timers import MAX_FOCUS_ROUNDS, MAX_TIMER_SECONDS
 
@@ -358,7 +358,7 @@ class PomodoroPanel:
             entry = ttk.Spinbox(parent, from_=1, to=maximum, increment=1, font=FONT_BODY,
                                 style="Rule.TSpinbox", textvariable=variable)
         self.entries[field] = entry
-        variable.trace_add("write", lambda *_: self.active and h.update_timer_preview(field))
+        watch_write(entry, variable, lambda *_: self.active and h.update_timer_preview(field))
         entry.bind("<Return>", partial(invoke_on_return, button=h.timer_start))
         return entry, variable
 

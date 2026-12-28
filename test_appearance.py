@@ -1,9 +1,11 @@
 """Appearance integration checks against isolated config and real Tk widgets."""
+import gc
 import json
 import tempfile
 import tkinter as tk
 import tkinter.font as tkfont
 import unittest
+import weakref
 from contextlib import ExitStack
 from pathlib import Path
 from tkinter import ttk
@@ -196,6 +198,22 @@ class AppearanceTests(unittest.TestCase):
             self.assertTrue(slate.instate(["!selected"]))
             self.assertEqual(load_config(self.path)["theme"], "paper")
 
+    def test_destroy_releases_the_window_and_its_tcl_traces(self):
+        self.start()
+        refs = []
+        for _ in range(6):
+            window = self.hint.settings
+            refs.append(weakref.ref(window))
+            name_var = window.name_var
+            self.assertTrue(name_var.trace_info())
+            window.close()
+            self.assertFalse(name_var.trace_info())
+            self.hint.open_settings()
+            self.root.update()
+        del window, name_var, self.window
+        gc.collect()
+        self.assertTrue(all(ref() is None for ref in refs))
+
     def test_minimum_settings_size_keeps_actions_visible_and_fonts_readable(self):
         self.start()
         self.assertFalse(self.window.skin_cards)
@@ -229,10 +247,15 @@ class AppearanceTests(unittest.TestCase):
                     value = style.lookup(widget.cget("style") or "TButton", "font")
                 if value:
                     font = tkfont.Font(root=self.root, font=value)
-                    # All authored fonts use negative sizes (logical pixels).
-                    size = font.actual("size")
+                    # actual("size") rounds to integer points, losing up to a
+                    # pixel at high DPI. Keep the original negative pixel size
+                    # and also ensure the control fits the rendered line box.
+                    spec = self.root.tk.splitlist(value)
+                    size = int(spec[1]) if len(spec) > 1 else tkfont.nametofont(str(value), root=self.root).cget("size")
                     pixels = abs(size) if size < 0 else size * self.root.winfo_fpixels("1p")
                     self.assertGreaterEqual(pixels, 12)
+                    self.assertGreaterEqual(font.metrics("linespace"), 12)
+                    self.assertGreaterEqual(widget.winfo_height(), font.metrics("linespace"), str(widget))
                     used_sizes.add(round(pixels))
         self.assertLessEqual(len(used_sizes), 3)
         self.assertEqual(set(self.window.skin_cards), set(THEMES))

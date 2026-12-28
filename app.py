@@ -31,7 +31,7 @@ from pomodoro_panel import PomodoroPanel
 from recovery import history_dir, read_or_recover, save_conflict, save_previous
 from ringtone import AlarmManager, RingtonePlayer
 from settings import SettingsWindow, _png
-from settings_controls import configure_timer_styles, settings_palette
+from settings_controls import configure_timer_styles, settings_palette, watch_write
 from text_blocks import TextBlocks
 from themes import (
     DEFAULT_POMODORO_STYLE,
@@ -816,7 +816,7 @@ class DeskHint(InlineTextEditing):
         variable = self.timer_fields[key] = tk.StringVar(master=self.root, value=str(value))
         entry = ttk.Entry(parent, width=1, font=FONT_BODY, style="Timer.TEntry", textvariable=variable)
         self.timer_entries[key] = entry
-        variable.trace_add("write", partial(self.update_timer_preview, key))
+        watch_write(entry, variable, partial(self.update_timer_preview, key))
         return entry
 
     def update_timer_preview(self, field=None, *_):

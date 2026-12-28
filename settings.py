@@ -20,6 +20,7 @@ from settings_controls import (
     configure_settings_styles,
     configure_theme_choices,
     settings_palette,
+    watch_write,
 )
 from themes import (
     DEFAULT_THEME,
@@ -314,7 +315,7 @@ class SettingsWindow(tk.Toplevel):
         self.notebook.pack(fill="both", expand=True, padx=EDGE)
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed, add="+")
         self.refresh(owner.note_target() if owner.widget == "text" else "")
-        self.name_var.trace_add("write", self._name_changed)
+        watch_write(self.name_entry, self.name_var, self._name_changed)
         self.update_notice()
 
     def present(self):
@@ -352,8 +353,8 @@ class SettingsWindow(tk.Toplevel):
         for key, label, fill, edge in (("paper", "白", "#ffffff", "#ababab"),
                                        ("slate", "黑", "#181818", "#777777")):
             swatch = tk.PhotoImage(master=self, width=10, height=10)
-            swatch.put(edge, to=(1, 1, 9, 9))
-            swatch.put(fill, to=(2, 2, 8, 8))
+            swatch.put(((edge,) * 8,) * 8, to=(1, 1))
+            swatch.put(((fill,) * 6,) * 6, to=(2, 2))
             self.theme_swatches.append(swatch)
             button = ttk.Button(segment, text=label, image=swatch, compound="left",
                                 command=partial(self.choose_theme, key))
@@ -825,7 +826,7 @@ class SettingsWindow(tk.Toplevel):
             self.editor.focus_set()
             return "break"
 
-        process.trace_add("write", lambda *_: helper.configure(text=hint, fg=t["muted"]))
+        watch_write(picker.entry, process, lambda *_: helper.configure(text=hint, fg=t["muted"]))
         actions = tk.Frame(dialog, bg=t["bg"])
         actions.pack(side="bottom", fill="x", padx=LG, pady=(SM, LG))
         ttk.Button(actions, text="选择文件", style="Workbench.TButton", command=browse).pack(side="left")
@@ -900,3 +901,6 @@ class SettingsWindow(tk.Toplevel):
         if self.owner.settings is self:
             self.owner.settings = None
         super().destroy()
+        self.binding_icons.clear()
+        self.theme_swatches.clear()
+        self.palette_widgets.clear()

@@ -48,6 +48,17 @@ def _layout(element, family, child):
     ]})]
 
 
+def watch_write(widget, variable, callback):
+    """Tie a Tcl variable trace to its owning control, not the interpreter."""
+    token = variable.trace_add("write", callback)
+
+    def release(event):
+        if event.widget is widget:
+            variable.trace_remove("write", token)
+
+    widget.bind("<Destroy>", release, add="+")
+
+
 def invoke_on_return(event, *, button=None):
     # Only Ctrl+Enter belongs to the editor. Windows Tk sets bit 0x8
     # for Num Lock even when the user presses Return on its own.
@@ -66,6 +77,9 @@ def _surfaces(root, name, png):
         root.bind_class("TButton", "<Return>", invoke_on_return)
     root._notepop_plates = groups
     images: dict[tuple[str, str], tk.PhotoImage] = groups.setdefault(name, {})
+    if not hasattr(root, "_notepop_plate_keys"):
+        root._notepop_plate_keys = {}
+    signatures = root._notepop_plate_keys.setdefault(name, {})
     first = not images
 
     def plate(element, radius, tile, normal, *, sticky="nsew", **states):
@@ -76,11 +90,15 @@ def _surfaces(root, name, png):
                     trim = 2 * (radius + 1)
                     images[key] = tk.PhotoImage(master=root, width=trim + tile[0], height=trim + tile[1])
                 continue
+            signature = colors, radius, tile
+            if not first and signatures.get(key) == signature:
+                continue
             data = png(*colors, radius, tile=tile)
             if first:
                 images[key] = tk.PhotoImage(master=root, data=data, format="png")
             else:
                 images[key].configure(data=data)
+            signatures[key] = signature
         if first:
             priority = ("disabled", "invalid", "focus selected", "pressed", "focus", "selected", "active")
             variants = [(state, images[element, state]) for state in priority if state in states]
