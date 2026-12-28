@@ -91,6 +91,21 @@ def _valid_text(value):
     return True
 
 
+def _validate_view(record, label):
+    scale = record.get("widget_scale", 1.0)
+    if type(scale) not in (int, float) or not MIN_SCALE <= scale <= MAX_SCALE:
+        raise ConfigError(f"{label}大小格式错误")
+    if not _valid_position(record.get("position")):
+        raise ConfigError(f"{label}位置格式错误")
+    if type(record.get("topmost", True)) is not bool:
+        raise ConfigError(f"{label}置顶设置格式错误")
+    if type(record.get("visible", True)) is not bool:
+        raise ConfigError(f"{label}显示设置格式错误")
+    opacity = record.get("opacity", 1.0)
+    if type(opacity) not in (int, float) or not .55 <= opacity <= 1:
+        raise ConfigError(f"{label}透明度格式错误")
+
+
 def _validate_text_blocks(blocks):
     if not isinstance(blocks, dict):
         raise ConfigError("文字块列表格式错误")
@@ -99,16 +114,7 @@ def _validate_text_blocks(blocks):
             raise ConfigError("文字块格式错误")
         if not _valid_text(block.get("text")):
             raise ConfigError("文字块内容格式错误")
-        scale = block.get("widget_scale", 1.0)
-        if type(scale) not in (int, float) or not MIN_SCALE <= scale <= MAX_SCALE:
-            raise ConfigError("文字块大小格式错误")
-        if not _valid_position(block.get("position")):
-            raise ConfigError("文字块位置格式错误")
-        if type(block.get("topmost", True)) is not bool:
-            raise ConfigError("文字块置顶设置格式错误")
-        opacity = block.get("opacity", 1.0)
-        if type(opacity) not in (int, float) or not .55 <= opacity <= 1:
-            raise ConfigError("文字块透明度格式错误")
+        _validate_view(block, "文字块")
 
 
 def _normalize_text_blocks(blocks):
@@ -192,6 +198,13 @@ def validate(data):
     if not _valid_position(data.get("position")):
         raise ConfigError("窗口位置格式错误")
     _validate_text_blocks(data.get("text_blocks", {}))
+    layouts = data.get("widget_layouts", {})
+    if not isinstance(layouts, dict):
+        raise ConfigError("桌面组件列表格式错误")
+    for kind, record in layouts.items():
+        if kind not in WIDGET_KINDS or not isinstance(record, dict):
+            raise ConfigError("无法识别的桌面组件")
+        _validate_view(record, "桌面组件")
     return data
 
 

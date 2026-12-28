@@ -1,6 +1,8 @@
 """Coalesce read-mode zooms without modifying the committed configuration."""
 from dataclasses import dataclass
 
+from desktop_layout import Builtin, update_view, views
+
 SAVE_DELAY_MS = 200
 
 
@@ -26,7 +28,7 @@ class WheelZoom:
         self.root = root
         self.flush = flush
         self.job = None
-        self.pending: dict[str | None, Zoom] = {}
+        self.pending: dict[str | Builtin | None, Zoom] = {}
 
     def scale(self, key, saved):
         change = self.pending.get(key)
@@ -53,10 +55,14 @@ class WheelZoom:
     def merge(changes, saved, updated):
         if None in changes:
             updated = changes[None].apply(saved, updated)
-        if any(key is not None for key in changes):
+        for key, change in changes.items():
+            if isinstance(key, Builtin) and key.kind in views(updated):
+                record = change.apply(views(saved)[key.kind], views(updated)[key.kind])
+                updated = update_view(updated, key.kind, **record)
+        if any(isinstance(key, str) for key in changes):
             blocks = updated["text_blocks"].copy()
             for key, change in changes.items():
-                if key is not None and key in blocks:
+                if isinstance(key, str) and key in blocks:
                     blocks[key] = change.apply(saved["text_blocks"][key], blocks[key])
             updated = {**updated, "text_blocks": blocks}
         return updated
