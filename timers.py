@@ -251,7 +251,7 @@ class TimerService:
         self.clocks.update(restored)
 
     def advance(self, kind=None, action=None, settings=None):
-        if action not in (None, "toggle", "configure", "reset", "restart"):
+        if action not in (None, "toggle", "pause", "configure", "reset", "restart"):
             raise ValueError("Unknown timer command")
         if action and kind not in self.clocks:
             raise ValueError("Missing timer")
@@ -259,7 +259,9 @@ class TimerService:
         if not action:
             return ended
         timer = self.clocks[kind]
-        if action == "toggle":
+        if action == "pause":
+            timer.pause()
+        elif action == "toggle":
             # A click on the last displayed second acknowledges the old phase.
             # Never pause an automatic break which the user hasn't seen yet.
             if kind not in ended:

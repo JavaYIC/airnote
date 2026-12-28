@@ -13,8 +13,17 @@ from PIL import ImageTk
 import win_api
 from book_clock import clock_palette
 from branding import APP_NAME, ICON_FILE
-from desktop_layout import WIDGET_NAMES
+from desktop_layout import (
+    WIDGET_NAMES,
+    Builtin,
+    primary,
+    select_view,
+    update_view,
+    views,
+    visible,
+)
 from desktop_view import PHASE_NAMES, TIMER_WIDTH, maintain_clock, refresh_view
+from desktop_windows import DesktopWindows
 from inline_editor import POPUP_WIDTH, InlineTextEditing, MenuHeading, MenuItem
 from model import (
     MAX_SCALE,
@@ -92,6 +101,7 @@ class DeskHint(InlineTextEditing):
         self.restore_hidden = False
 
         self.current = None
+        self.name = self.display_text = ""
         self.last_render = None
         self.settings = None
         self.tray = None
@@ -113,6 +123,7 @@ class DeskHint(InlineTextEditing):
         self.reduce_motion = not win_api.animations_enabled()
         self.next_motion_check = monotonic() + 2
         self.next_background_check = 0.0
+        self.desktop = DesktopWindows(self)
         self.blocks = TextBlocks(self)
 
         root.title(f"{APP_NAME} 桌面便签")
@@ -250,11 +261,17 @@ class DeskHint(InlineTextEditing):
     def widget(self):
         # The tray shortcut can preview a clock without replacing the current
         # note or persisting a widget change until the user commits.
-        return self.setup_widget or self.config.get("widget", "text")
+        return self.setup_widget or primary(self.config)
+
+    @property
+    def view_config(self):
+        if self.setup_widget is not None:
+            return views(self.config).get(self.setup_widget, self.config)
+        return self.config
 
     @property
     def widget_scale(self):
-        return self.zoom.scale(None, self.config.get("widget_scale", 1.0))
+        return self.zoom.scale(None, self.view_config.get("widget_scale", 1.0))
 
     @property
     def pomodoro_style(self):
@@ -277,7 +294,7 @@ class DeskHint(InlineTextEditing):
 
     @property
     def topmost(self):
-        return self.config.get("topmost", True)
+        return self.view_config.get("topmost", True)
 
     def persist(self, updated, *, report=True, parent=None):
         """Publish the in-memory snapshot only after a successful disk write."""
@@ -291,6 +308,10 @@ class DeskHint(InlineTextEditing):
                 if key is None:
                     self.position = change.original
                     self.reposition()
+                elif isinstance(key, Builtin):
+                    companion = self.desktop.windows.get(key.kind)
+                    if companion is not None and change.original is not None:
+                        companion.fit_monitor(*change.original)
                 elif key in self.blocks.windows and change.original is not None:
                     self.blocks.windows[key].fit_monitor(*change.original, repaint=True)
             self.save_error = str(error)
@@ -305,7 +326,9 @@ class DeskHint(InlineTextEditing):
                 messagebox.showerror("保存失败", self.save_error, parent=parent or self.settings or self.root)
             return False
         self.config, self.config_revision = updated, revision
-        if any(key is not None for key in changes):
+        if any(isinstance(key, Builtin) for key in changes):
+            self.desktop.sync()
+        if changes:
             self.blocks.refresh_manager()
         return True
 
@@ -474,16 +497,35 @@ class DeskHint(InlineTextEditing):
             if self.format_bar is not None:
                 self.format_bar.withdraw()
             self.blocks.hide_all()
+            self.desktop.hide_all()
             self.root.withdraw()
+
+    def apply_primary(self):
+        """Apply a committed position and appearance without touching other windows."""
+        position = self.config.get("position")
+        self.position = tuple(position) if position else None
+        self.root.attributes("-alpha", self.config.get("opacity", 1.0))
+        if self.hidden or not visible(self.config, self.widget):
+            self.content.update_gear_at(None, None)
+            self.root.withdraw()
+            return
+        if not self.root.winfo_ismapped():
+            self.root.deiconify()
+            self.root.update_idletasks()
+        self.reposition()
 
     def show_overlay(self):
         was_hidden = self.hidden
         self.hidden = False
         if was_hidden:
             self.poll()
-        self.root.deiconify()
-        self.root.update_idletasks()
-        win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
+        if self.editing or self.setup_widget or visible(self.config, self.widget):
+            self.root.deiconify()
+            self.root.update_idletasks()
+            win_api.make_overlay(self.root, activate=self.editing, topmost=self.topmost or self.editing)
+        else:
+            self.root.withdraw()
+        self.desktop.sync()
         self.blocks.show_all()
         if self.editing:
             self.focus_editor()
@@ -509,7 +551,10 @@ class DeskHint(InlineTextEditing):
             (block or self).begin_edit()
         elif show:
             self.show_overlay()
-            if not self.display_text.strip():
+            if not self.root.winfo_ismapped() and not self.desktop.windows and not any(
+                    not b.hidden for b in self.blocks.windows.values()):
+                self.blocks.open_manager()
+            elif self.root.winfo_ismapped() and not self.display_text.strip():
                 self.begin_edit()
         elif toggle:
             self.toggle_hidden()
@@ -537,6 +582,7 @@ class DeskHint(InlineTextEditing):
             if not self.editing and self.root.winfo_ismapped():
                 self.content.update_gear_at(*pointer)
             self.blocks.update_gears(*pointer)
+            self.desktop.update_gears(*pointer)
 
     def cleanup(self, event):
         if event.widget != self.root:
@@ -573,6 +619,7 @@ class DeskHint(InlineTextEditing):
         if self.dial_editor.active:
             self.dial_editor.update_sound()
         self.refresh_note()
+        self.desktop.refresh("pomodoro")
 
     def update_timers(self, kind=None, action=None, settings=None):
         ended = self.timer_service.advance(kind, action, settings)
@@ -611,9 +658,12 @@ class DeskHint(InlineTextEditing):
                     self.sync_motion(reduced)
                     for block in self.blocks.windows.values():
                         block.sync_motion(reduced)
-            if self.widget == "text" and self.mode == "application":
+                    self.desktop.sync(refresh=True)
+            if self.mode == "application" and (visible(self.config, "text") or self.widget == "text" and self.editing):
                 self.refresh_foreground()
-            self.refresh_note()
+            if visible(self.config, self.widget) or self.last_render is None:
+                self.refresh_note()
+            self.desktop.poll(now)
 
     def poll_loop(self):
         try:
@@ -628,13 +678,18 @@ class DeskHint(InlineTextEditing):
             self.config, current.get("process", ""), current.get("path", ""))
 
     def activate_content(self, _event):
-        timer = self.timers.get(self.widget)
-        if timer is not None and not self.editing:
-            if self.widget == "pomodoro" and self.alarms.active:
-                self.stop_alarm()
-                return
-            self.update_timers(self.widget, "toggle")
+        if self.widget in self.timers and not self.editing:
+            self.activate_timer(self.widget)
+
+    def activate_timer(self, kind):
+        if kind == "pomodoro" and self.alarms.active:
+            self.stop_alarm()
+            return
+        self.update_timers(kind, "toggle")
+        if kind == self.widget:
             self.refresh_note()
+        else:
+            self.desktop.refresh(kind)
 
     def refresh_note(self, *, force=False, resize=True):
         if self.editing and not force:
@@ -683,7 +738,7 @@ class DeskHint(InlineTextEditing):
             self.dial_editor.sound_hint.configure(text=text, fg=self.dial_editor.palette[role])
         self.notice_timer = self.root.after(2500, self.default_status)
 
-    def begin_edit(self, *, pomodoro=False):
+    def begin_edit(self, *, pomodoro=False, kind=None):
         if not self.flush_zoom():
             return
         if self.settings and self.settings.winfo_exists():
@@ -693,9 +748,9 @@ class DeskHint(InlineTextEditing):
                 if isinstance(window, tk.Toplevel) and window.winfo_viewable():
                     window.lift()
                     return
-            if not pomodoro or self.settings.dirty or self.settings.editor.edit_modified():
+            if (not pomodoro and not kind) or self.settings.dirty or self.settings.editor.edit_modified():
                 self.open_settings()
-                if pomodoro:
+                if pomodoro or kind:
                     self.settings.show_notice("请先保存或取消提示内容的修改", "danger")
                 return
             self.settings.close()
@@ -704,6 +759,18 @@ class DeskHint(InlineTextEditing):
         if self.editing:
             self.show_overlay()
             return
+        target = "pomodoro" if pomodoro else kind or self.widget
+        self.edit_root_position = self.position
+        self.edit_existing_view = kind is not None and kind in views(self.config)
+        self.restore_hidden = (pomodoro or kind is not None) and self.hidden
+        if target != self.widget:
+            self.setup_widget = target
+            companion = self.desktop.windows.get(target)
+            position = companion.position if companion else self.view_config.get("position")
+            if position:
+                self.position = tuple(position)
+            self.content.set_scale(self.widget_scale, reflow=False)
+            self.width = min(self.preferred_width(), self.monitor_width)
         if self.widget == "text" and self.mode == "application":
             # A hotkey can arrive between foreground polls. Snapshot the new
             # target and its text together, then keep it fixed throughout editing.
@@ -712,8 +779,6 @@ class DeskHint(InlineTextEditing):
         self.edit_target = self.note_target()
         self.edit_original_position = self.position
         self.edit_position_changed = False
-        self.restore_hidden = pomodoro and self.hidden
-        self.setup_widget = "pomodoro" if pomodoro else None
         self.wheel_remainder = 0
         if self.theme_timer is not None:
             self.root.after_cancel(self.theme_timer)
@@ -907,7 +972,6 @@ class DeskHint(InlineTextEditing):
                 self.notify(str(error), "danger")
                 return
             updated["timers"] = {**updated.get("timers", {}), **timer_settings}
-            updated["widget"] = self.widget
             if self.widget == "pomodoro":
                 chosen = self.pomodoro_styles[self.pomodoro_picker.current()]
                 if chosen != self.pomodoro_style:
@@ -929,7 +993,7 @@ class DeskHint(InlineTextEditing):
             updated["font_family"] = self.edit_font
             updated["text_effect"] = self.edit_effect
             updated["text_color"] = self.edit_color
-        updated["widget_scale"] = round(self.edit_scale.get(), 2)
+        placement: dict = {"widget_scale": round(self.edit_scale.get(), 2)}
         chosen_theme = self.styles[self.style_picker.current()]
         # Preserve unknown IDs from newer versions when the user only edits text or time.
         if self.widget == "countdown" and (updated.get("theme") in self.styles or chosen_theme != DEFAULT_THEME):
@@ -937,7 +1001,13 @@ class DeskHint(InlineTextEditing):
         if self.editing_text:
             self.measure_inline_text()
         if self.position is not None and self.edit_moves_widget():
-            updated["position"] = list(self.position)
+            placement["position"] = list(self.position)
+        if self.edit_existing_view:
+            updated = update_view(updated, self.widget, **placement)
+        else:
+            if self.widget != primary(updated) or not visible(updated, self.widget):
+                updated = select_view(updated, self.widget)
+            updated.update(placement)
         if not self.persist(updated, report=self.editing_text):
             self.notify("保存失败，已保留修改", "danger")
             return
@@ -969,6 +1039,10 @@ class DeskHint(InlineTextEditing):
         self.dial_editor.close()
         if self.widget == "text":
             self.end_inline_text()
+        if self.widget != primary(self.config):
+            self.position = self.edit_root_position
+            if self.config.get("position"):
+                self.position = tuple(self.config["position"])
         self.setup_widget = None
         self.content.pack(fill="both", expand=True)
         self.root.configure(bg=TEXT_KEY)
@@ -989,6 +1063,10 @@ class DeskHint(InlineTextEditing):
             self.width = min(self.preferred_width(), self.monitor_width)
             self.refresh_note(force=True)
         win_api.make_overlay(self.root, activate=False, topmost=self.topmost)
+        if not visible(self.config, self.widget):
+            self.root.withdraw()
+        self.desktop.sync(refresh=True)
+        self.blocks.refresh_manager()
         if self.restore_hidden and not saved and not self.hidden:
             self.toggle_hidden()
         self.restore_hidden = False
@@ -998,7 +1076,7 @@ class DeskHint(InlineTextEditing):
             self.close_menu()
             return
         if choose_widget:
-            items = tuple(MenuItem(label, partial(self.change_widget, kind), self.widget == kind)
+            items = tuple(MenuItem(label, partial(self.change_widget, kind), visible(self.config, kind))
                           for kind, label in WIDGET_NAMES.items())
         else:
             items = self.context_menu_items(tray=tray)
@@ -1047,31 +1125,42 @@ class DeskHint(InlineTextEditing):
             self.show_overlay()
             self.notify("请先保存或取消编辑")
             return
-        if kind == self.widget and not self.flush_zoom():
+        if not self.flush_zoom():
             return
-        if kind in self.timers and kind != self.widget:
-            # Paint the clock before a potentially slow flush of the settings file.
-            # The committed configuration remains untouched if the write fails.
-            was_hidden, position = self.hidden, self.position
-            self.setup_widget = kind
-            try:
-                self.show_overlay()
-                self.reposition()
-                self.root.update_idletasks()
-            finally:
-                self.setup_widget = None
-            if not self.save_appearance(widget=kind):
-                self.position = position
-                self.reposition()
-                if was_hidden and not self.hidden:
-                    self.toggle_hidden()
-            return
-        if kind != self.widget and not self.save_appearance(widget=kind):
-            return
-        if not self.hidden and kind == "text" and self.mode == "application":
+        if kind == "text" and self.mode == "application":
             self.refresh_foreground()
+        if kind == self.widget and visible(self.config, kind):
+            self.show_overlay()
+            self.reposition()
+            return
+        target = select_view(self.config, kind)
+        was_hidden, position = self.hidden, self.position
+        # Paint the selected view before a potentially slow disk flush. Other
+        # windows are reconciled only after the new layout is committed.
+        self.setup_widget = kind
+        self.wheel_remainder = 0
+        try:
+            self.hidden = False
+            if target.get("position"):
+                self.position = tuple(target["position"])
+            self.root.attributes("-alpha", target.get("opacity", 1.0))
+            self.root.deiconify()
+            self.root.update_idletasks()
+            self.reposition()
+            self.root.update_idletasks()
+        finally:
+            self.setup_widget = None
+        if not self.persist(target):
+            self.position = position
+            self.root.attributes("-alpha", self.config.get("opacity", 1.0))
+            self.reposition()
+            if was_hidden:
+                self.toggle_hidden()
+            elif not visible(self.config, self.widget):
+                self.root.withdraw()
+            return
         self.show_overlay()
-        self.reposition()
+        self.blocks.refresh_manager()
 
     def change_mode(self, mode):
         if self.editing:
@@ -1106,6 +1195,7 @@ class DeskHint(InlineTextEditing):
 
         def settle():
             self.apply_palette(target)
+            self.desktop.sync(refresh=True)
             effect = self.config["text_effect"]
             timer = self.widget in self.timers
             animated_ink = self.widget == "text" and effect in ("wave", "ascii", "tech", "glitch")

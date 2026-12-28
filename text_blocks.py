@@ -210,6 +210,9 @@ class TextBlock(InlineTextEditing):
         self.content.pack(fill="both", expand=True)
         self.render_saved()
         win_api.make_overlay(self.root, topmost=self.topmost)
+        if not self.config.get("visible", True) or self.collection.owner.hidden:
+            self.hide()
+        self.collection.refresh_manager()
 
     def toggle_pin(self):
         if self.collection.update(self.key, topmost=not self.topmost):
@@ -282,6 +285,18 @@ class TextBlocks:
             self.windows[key] = TextBlock(self, key)
         return self.windows[key]
 
+    def set_visible(self, key, show):
+        block = self.windows.get(key)
+        if key not in self.records or block and block.editing:
+            return False
+        if not self.update(key, visible=show):
+            return False
+        if show:
+            self.owner.show_overlay()
+        elif block:
+            block.hide()
+        return True
+
     def add(self):
         if not self.owner.flush_zoom():
             return None
@@ -302,7 +317,7 @@ class TextBlocks:
         first_y = max(top + 16, point[1] + self.owner.overlay_height() + 20)
         occupied = [(point[0], point[1], self.owner.overlay_width(), self.owner.overlay_height())]
         occupied.extend((*block.position, block.overlay_width(), block.overlay_height())
-                        for block in self.windows.values())
+                        for block in (*self.windows.values(), *self.owner.desktop.windows.values()) if not block.hidden)
         rows = (*range(first_y, bottom - 52, 64), *range(top + 16, min(first_y, bottom - 52), 64))
         columns = (*range(anchor_x, left + 15, -184), *range(anchor_x + 184, right - 159, 184))
         for x in columns:
@@ -331,8 +346,12 @@ class TextBlocks:
         self.refresh_manager()
 
     def show_all(self):
-        for key in self.records:
-            self.get_window(key).show_overlay(focus=False)
+        for key, record in self.records.items():
+            block = self.windows.get(key)
+            if record.get("visible", True) or block and block.editing:
+                self.get_window(key).show_overlay(focus=False)
+            elif block:
+                block.hide()
 
     def hide_all(self):
         for block in self.windows.values():
@@ -345,7 +364,8 @@ class TextBlocks:
     def block_at(self, x, y):
         # Tk reports the current native stacking order, bottom to top. The main
         # overlay is also a candidate, even when its text has transparent gaps.
-        candidates = {str(b.root): b for b in self.windows.values() if b.contains_pointer(x, y)}
+        windows = (*self.windows.values(), *self.owner.desktop.windows.values())
+        candidates = {str(b.root): b for b in windows if b.contains_pointer(x, y)}
         if not candidates:
             return None
         root = self.owner.root

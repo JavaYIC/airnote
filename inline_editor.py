@@ -10,7 +10,7 @@ import win_api
 from color_picker import ColorPicker
 from comic_text import COMIC_TEXT_INK
 from edit_tools import InlineTools
-from model import MAX_SCALE, MIN_SCALE, normalize_text_color
+from model import normalize_text_color
 from overlay import GAP, WIDTH, HintList, rounded, visible_text_color
 from popup_shadow import SHADOW_MARGIN, PopupShadow
 from text_effects import (
@@ -34,10 +34,9 @@ from themes import (
     font_options,
 )
 from tray_icons import menu_icon
+from wheel_zoom import next_scale
 
 POPUP_WIDTH = 214
-WHEEL_DELTA = 120
-WHEEL_SCALE_STEP = .05
 
 
 class MenuItem(NamedTuple):
@@ -185,14 +184,8 @@ class InlineTextEditing(ABC):
             self.format_bar.follow(x, y, self.overlay_width(), self.overlay_height())
 
     def zoom_with_wheel(self, event):
-        self.wheel_remainder += event.delta
-        steps, remainder = divmod(abs(self.wheel_remainder), WHEEL_DELTA)
-        direction = -1 if self.wheel_remainder < 0 else 1
-        self.wheel_remainder = direction * remainder
-        if not steps:
-            return "break"
         current = self.edit_scale.get() if self.editing else self.widget_scale
-        scale = round(max(MIN_SCALE, min(MAX_SCALE, current + direction * steps * WHEEL_SCALE_STEP)), 2)
+        scale, self.wheel_remainder = next_scale(current, self.wheel_remainder, event.delta)
         if scale == current:
             return "break"
         self.close_menu()

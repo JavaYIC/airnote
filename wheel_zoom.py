@@ -2,8 +2,18 @@
 from dataclasses import dataclass
 
 from desktop_layout import Builtin, update_view, views
+from model import MAX_SCALE, MIN_SCALE
 
 SAVE_DELAY_MS = 200
+
+
+def next_scale(current, remainder, delta):
+    """Preserve high-resolution wheel deltas separately for each component."""
+    total = remainder + delta
+    steps, rest = divmod(abs(total), 120)
+    direction = -1 if total < 0 else 1
+    scale = max(MIN_SCALE, min(MAX_SCALE, current + direction * steps * .05))
+    return (round(scale, 2) if steps else current), direction * rest
 
 
 @dataclass(frozen=True, slots=True)
