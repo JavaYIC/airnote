@@ -533,10 +533,13 @@ class InlineTextEditing(ABC):
                 tk.Label(heading, text=item.title, font=FONT_SMALL, bg=theme["surface"],
                          fg=theme["muted"], padx=0, pady=0).pack(side="left")
                 if item.detail:
-                    detail = ({"textvariable": item.detail} if isinstance(item.detail, tk.StringVar)
-                              else {"text": item.detail})
-                    tk.Label(heading, **detail, font=FONT_SMALL, bg=theme["surface"],
-                             fg=theme["accent_ink"], padx=0, pady=0).pack(side="right")
+                    detail = tk.Label(heading, font=FONT_SMALL, bg=theme["surface"],
+                                      fg=theme["accent_ink"], padx=0, pady=0)
+                    if isinstance(item.detail, tk.StringVar):
+                        detail.configure(textvariable=item.detail)
+                    else:
+                        detail.configure(text=item.detail)
+                    detail.pack(side="right")
                 continue
             base, ink = theme["surface"], theme["text"]
             if not tray and item.selected:
@@ -572,7 +575,9 @@ class InlineTextEditing(ABC):
 
         def navigate(step):
             focused = menu.focus_get()
-            index = buttons.index(focused) if focused in rows else (-1 if step > 0 else 0)
+            index = -1 if step > 0 else 0
+            if isinstance(focused, tk.Button) and focused in rows:
+                index = buttons.index(focused)
             target = buttons[(index + step) % len(buttons)]
             target.focus_set()
             preview_choice(target)

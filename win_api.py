@@ -254,7 +254,7 @@ def work_area(widget=None, *, point=None):
     return _work_area(monitor)
 
 
-def clamp_window(widget, x, y, width, height, *, margin=0, anchored=False):
+def clamp_window(widget, x, y, width, height, *, margin=0, anchored=False) -> tuple[int, int]:
     """Fit a rectangle to its destination or an anchored popup to its owner."""
     if anchored:
         left, top, right, bottom = work_area(widget)
@@ -265,7 +265,7 @@ def clamp_window(widget, x, y, width, height, *, margin=0, anchored=False):
     return clamp_to_area((left, top, right, bottom), x, y, width, height, margin=margin)
 
 
-def clamp_to_area(area, x, y, width, height, *, margin=0):
+def clamp_to_area(area, x, y, width, height, *, margin=0) -> tuple[int, int]:
     """Fit a window to a previously chosen monitor, even if its dimensions change."""
     left, top, right, bottom = area
     x = max(left + margin, min(x, right - width - margin))

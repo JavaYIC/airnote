@@ -89,9 +89,9 @@ def ranges(width, height, ink, accent, night):
         edge = []
         for (x0, y0), (x1, y1) in pairwise(points):
             for x in range(round(x0 * width), round(x1 * width)):
-                y = y0 + (y1 - y0) * (x / width - x0) / (x1 - x0)
-                y += sum(a * math.sin(x * f + depth * 15) for a, f in ((.018,.15),(.008,.44),(.005,1.58)))
-                edge.append((x, round(y * height)))
+                ridge_y = y0 + (y1 - y0) * (x / width - x0) / (x1 - x0)
+                ridge_y += sum(a * math.sin(x * f + depth * 15) for a, f in ((.018,.15),(.008,.44),(.005,1.58)))
+                edge.append((x, round(ridge_y * height)))
         draw.polygon([(0, height), *edge, (width - 1, height)], fill=mix(sky, base, depth))
     return image
 
