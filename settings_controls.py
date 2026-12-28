@@ -5,6 +5,40 @@ from tkinter import ttk
 from glyph_bitmap import photo_mask, text_mask
 from themes import FONT_BODY, FONT_SMALL, RADIUS_SMALL, THEME_NAMES, THEMES
 
+
+def _ellipsize(text, width, font, *, middle=False):
+    # Some Windows fallback fonts round advances down in Tk's measure()
+    # but draw whole pixels. Leave proportional room for CJK at narrow widths.
+    width = max(1, (width - 3) * 16 // 17)
+    if len(text) > 1024:
+        text = text[:512] + "…" + (text[-511:] if middle else "")
+    if font.measure(text) <= width:
+        return text
+
+    def abbreviated(length):
+        if middle:
+            return text[:(length + 1) // 2] + "…" + text[len(text) - length // 2:]
+        return text[:length] + "…"
+
+    start, last = 0, len(text)
+    while start < last:
+        length = (start + last + 1) // 2
+        if font.measure(abbreviated(length)) <= width:
+            start = length
+        else:
+            last = length - 1
+    return abbreviated(start)
+
+
+def sync_scrollbar(bar, first, last):
+    bar.set(first, last)
+    needed = float(first) > 0 or float(last) < 1
+    if needed and not bar.winfo_manager():
+        bar.grid()
+    elif not needed and bar.winfo_manager():
+        bar.grid_remove()
+
+
 _PAPER = {
     "bg": "#fcfcfc", "panel": "#ffffff", "input": "#ffffff", "toolbar": "#fcfcfc",
     "text": "#181818", "muted": "#606060", "border": "#e9e9e9", "input_border": "#d8d8d8",

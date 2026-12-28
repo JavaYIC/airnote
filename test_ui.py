@@ -141,7 +141,7 @@ class WidgetTests(unittest.TestCase):
                                    if isinstance(widget, tk.Button)}
                         observed.append(headings == {"组件", "倒计时"}
                                         and set(buttons) == {"窗口置顶", "显示组件", "番茄钟…", "新建文字块",
-                                                             "管理文字块…", "设置…", "退出"}
+                                                             "桌面组件…", "设置…", "退出"}
                                         and all(button.cget("image") for button in buttons.values()))
                         observed.append(any(item and item.title == "编辑组件"
                                             for item in hint.context_menu_items(tray=False)))

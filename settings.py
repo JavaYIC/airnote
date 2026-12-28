@@ -13,13 +13,16 @@ from tkinter import filedialog, ttk
 from PIL import Image, ImageDraw, ImageTk
 
 import win_api
+from component_page import ComponentPage
 from glyph_bitmap import text_mask
 from model import binding_key, profile_key
 from overlay import rounded
 from settings_controls import (
+    _ellipsize,
     configure_settings_styles,
     configure_theme_choices,
     settings_palette,
+    sync_scrollbar,
     watch_write,
 )
 from themes import (
@@ -91,30 +94,6 @@ def _center(widget, parent, width, height):
     win_api.place_window(widget, x, y)
 
 
-def _ellipsize(text, width, font, *, middle=False):
-    # Some Windows fallback fonts round advances down in Tk's measure()
-    # but draw whole pixels. Leave proportional room for CJK at narrow widths.
-    width = max(1, (width - 3) * 16 // 17)
-    if len(text) > 1024:
-        text = text[:512] + "…" + (text[-511:] if middle else "")
-    if font.measure(text) <= width:
-        return text
-
-    def abbreviated(length):
-        if middle:
-            return text[:(length + 1) // 2] + "…" + text[len(text) - length // 2:]
-        return text[:length] + "…"
-
-    start, last = 0, len(text)
-    while start < last:
-        length = (start + last + 1) // 2
-        if font.measure(abbreviated(length)) <= width:
-            start = length
-        else:
-            last = length - 1
-    return abbreviated(start)
-
-
 def bind_caption(window, *widgets):
     """Keep the draggable caption reachable when released between displays."""
     origin = None
@@ -141,15 +120,6 @@ def bind_caption(window, *widgets):
         widget.bind("<ButtonPress-1>", start)
         widget.bind("<B1-Motion>", move)
         widget.bind("<ButtonRelease-1>", release)
-
-
-def sync_scrollbar(bar, first, last):
-    bar.set(first, last)
-    needed = float(first) > 0 or float(last) < 1
-    if needed and not bar.winfo_manager():
-        bar.grid()
-    elif not needed and bar.winfo_manager():
-        bar.grid_remove()
 
 
 class ApplicationPicker(tk.Frame):
@@ -294,8 +264,11 @@ class SettingsWindow(tk.Toplevel):
         self.notebook = ttk.Notebook(self, style="Workbench.TNotebook")
         self.notebook.enable_traversal()
         self.bindings_page = self.make_frame(self.notebook)
+        self.components_page = self.make_frame(self.notebook)
+        self.components: ComponentPage | None = None
         self.appearance_page = self.make_frame(self.notebook)
         self.notebook.add(self.bindings_page, text="提示内容")
+        self.notebook.add(self.components_page, text="桌面组件")
         self.notebook.add(self.appearance_page, text="外观")
         self.build_bindings()
 
@@ -304,7 +277,8 @@ class SettingsWindow(tk.Toplevel):
         self.make_frame(footer_area, "border", height=1).pack(fill="x")
         footer = self.make_frame(footer_area)
         footer.pack(fill="x", padx=EDGE, pady=MD)
-        ttk.Button(footer, text="保存", style="Primary.Workbench.TButton", command=self.save).pack(side="right")
+        self.save_button = ttk.Button(footer, text="保存", style="Primary.Workbench.TButton", command=self.save)
+        self.save_button.pack(side="right")
         ttk.Button(footer, text="关闭", style="Ghost.Workbench.TButton", command=self.close).pack(side="right", padx=(0, SM))
         ttk.Button(footer, text="恢复备份…", style="Ghost.Workbench.TButton",
                    command=owner.restore_backup).pack(side="left", padx=(0, SM))
@@ -499,7 +473,7 @@ class SettingsWindow(tk.Toplevel):
         divider.pack(fill="x", pady=(SM, MD))
         controls = self.make_frame(page)
         controls.pack(fill="x")
-        self.label(controls, "悬浮窗不透明度", role="text", font=(*FONT_BODY, "bold")).pack(side="left")
+        self.label(controls, "主组件不透明度", role="text", font=(*FONT_BODY, "bold")).pack(side="left")
         self.opacity_label = self.label(controls, f"{self.opacity_var.get():.0%}", role="text")
         self.opacity_label.pack(side="right")
         self.scale = ttk.Scale(page, from_=.55, to=1, variable=self.opacity_var,
@@ -531,6 +505,8 @@ class SettingsWindow(tk.Toplevel):
         self.binding_icons.clear()
         self._fit_binding_names()
         self._draw_editor_shell()
+        if self.components:
+            self.components.apply_theme()
         if self.skin_cards:
             configure_theme_choices(self.owner.root, self.color("bg"), _png)
         self._title_theme(self)
@@ -562,6 +538,8 @@ class SettingsWindow(tk.Toplevel):
             text = "编辑快捷键被占用，可点击齿轮编辑"
         elif self.notebook.select() == str(self.appearance_page):
             text = "外观更改会自动保存"
+        elif self.notebook.select() == str(self.components_page):
+            text = "组件更改会自动保存"
         elif self.selected and self.owner.mode == "fixed":
             text = "切换至「跟随应用」后显示专属提示"
         else:
@@ -570,10 +548,32 @@ class SettingsWindow(tk.Toplevel):
         self.notice.configure(text=text, fg=self.color("muted"))
 
     def _tab_changed(self, _event):
-        if not self.skin_cards and self.notebook.select() == str(self.appearance_page):
+        selected = self.notebook.select()
+        if not self.skin_cards and selected == str(self.appearance_page):
             self.build_appearance()
+        if selected == str(self.components_page):
+            self._ensure_components().refresh()
+        self.save_button.state(("disabled",) if selected == str(self.components_page) and not self.dirty
+                               else ("!disabled",))
         if not self.notice_timer:
             self.update_notice()
+
+    def _ensure_components(self):
+        if self.components is None:
+            self.components = ComponentPage(self, self.components_page)
+        return self.components
+
+    def show_components(self):
+        page = self._ensure_components()
+        self.notebook.select(self.components_page)
+        page.refresh()
+        page.focus_list()
+
+    def sync_opacity(self):
+        value = self.owner.config.get("opacity", OPACITY_DEFAULT)
+        self.opacity_var.set(value)
+        if self.opacity_label is not None:
+            self.opacity_label.configure(text=f"{value:.0%}")
 
     def choose_theme(self, theme_id, _event=None):
         if theme_id == self.owner.config.get("theme", DEFAULT_THEME):
@@ -602,6 +602,7 @@ class SettingsWindow(tk.Toplevel):
     def mark_dirty(self, *_):
         if not self.loading and not self.dirty:
             self.dirty = True
+            self.save_button.state(("!disabled",))
             if self.notice_timer:
                 self.after_cancel(self.notice_timer)
                 self.notice_timer = None
@@ -747,12 +748,19 @@ class SettingsWindow(tk.Toplevel):
         return "break"
 
     def save(self):
+        if not self.dirty and self.notebook.select() == str(self.components_page):
+            return
         self.stash()
         updated = {**self.owner.config, **copy.deepcopy(self.draft)}
         if self.owner.persist(updated):
             self.dirty = False
             self.editor.edit_modified(False)
             self.owner.refresh_note()
+            self.owner.desktop.refresh("text")
+            if self.components:
+                self.components.refresh()
+            if self.notebook.select() == str(self.components_page):
+                self.save_button.state(("disabled",))
             self.show_notice("提示已保存")
         else:
             self.show_notice("保存失败，内容仍在编辑器中", "danger")
@@ -895,6 +903,9 @@ class SettingsWindow(tk.Toplevel):
 
     def destroy(self):
         # Tk also destroys child windows when the root closes, bypassing close().
+        if self.components:
+            self.components.close()
+            self.components = None
         if self.notice_timer is not None:
             self.after_cancel(self.notice_timer)
             self.notice_timer = None

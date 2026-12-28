@@ -1,9 +1,8 @@
 """Independent floating text blocks sharing the inline editor."""
 import tkinter as tk
-import tkinter.font as tkfont
 from collections import ChainMap
 from functools import partial
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 from uuid import uuid4
 
 import win_api
@@ -11,9 +10,6 @@ from branding import APP_NAME
 from inline_editor import InlineTextEditing, MenuHeading, MenuItem
 from model import new_text_block
 from overlay import TEXT_KEY, WIDTH, HintList
-from settings import _ellipsize, _png, bind_caption, sync_scrollbar
-from settings_controls import configure_settings_styles, settings_palette
-from themes import FONT_BODY, FONT_SMALL, FONT_TITLE, TEXT_EFFECT_NAMES
 
 
 class TextBlock(InlineTextEditing):
@@ -171,6 +167,7 @@ class TextBlock(InlineTextEditing):
         self.content.pack_forget()
         self.edit_scale.set(self.widget_scale)
         self.begin_inline_text(self.config, self.display_text)
+        self.collection.refresh_manager()
         if select_all:
             self.editor.tag_add("sel", "1.0", "end-1c")
 
@@ -228,10 +225,12 @@ class TextBlock(InlineTextEditing):
             self.close_menu()
         else:
             position = (event.x_root, event.y_root)
-            self.show_menu((MenuItem("编辑文字块", self.begin_edit),
-                            MenuItem("窗口置顶", self.toggle_pin, self.topmost),
-                            MenuItem("不透明度…", lambda: self.open_opacity_menu(position)),
-                            None, MenuItem("移除文字块…", self.request_remove)), position)
+            self.show_menu((MenuItem("编辑文字块", self.begin_edit, icon="edit"),
+                            MenuItem("窗口置顶", self.toggle_pin, self.topmost, icon="pin"),
+                            MenuItem("不透明度…", lambda: self.open_opacity_menu(position), icon="opacity"),
+                            MenuItem("隐藏此组件", partial(self.collection.set_visible, self.key, False), icon="hide"),
+                            None, MenuItem("桌面组件…", self.collection.open_manager, icon="app"),
+                            MenuItem("移除文字块…", self.request_remove, icon="remove")), position, tray=True)
         return "break"
 
     def open_opacity_menu(self, position):
@@ -253,7 +252,10 @@ class TextBlocks:
         self.owner = owner
         self.windows = {}
         self.drafts = {}
-        self.manager = None
+
+    @property
+    def manager(self):
+        return self.owner.settings.components if self.owner.settings is not None else None
 
     @property
     def saved(self):
@@ -297,14 +299,28 @@ class TextBlocks:
             block.hide()
         return True
 
+    def change_appearance(self, key, **changes):
+        block = self.windows.get(key)
+        if key not in self.records or block and block.editing:
+            return False
+        if not self.update(key, **changes):
+            return False
+        if block:
+            block.root.attributes("-alpha", block.config["opacity"])
+            if "widget_scale" in changes:
+                block.fit_monitor(*block.position, repaint=True)
+            if not block.hidden:
+                win_api.make_overlay(block.root, topmost=block.topmost)
+                block.content.resume_effect()
+        return True
+
     def add(self):
-        if not self.owner.flush_zoom():
+        if not self.owner.flush_zoom() or not self.close_manager():
             return None
         key = uuid4().hex
         data = new_text_block("新建文字块")
         data["position"] = list(self.next_position())
         self.drafts[key] = data
-        self.close_manager()
         self.owner.show_overlay()
         block = self.get_window(key)
         block.begin_edit(select_all=True)
@@ -379,189 +395,20 @@ class TextBlocks:
     def apply_theme(self, theme):
         for block in self.windows.values():
             block.apply_theme(theme)
-        if self.manager is not None:
-            self.manager.apply_theme(theme)
 
     def refresh_manager(self):
         if self.manager is not None:
             self.manager.refresh()
 
     def open_manager(self):
-        if self.manager is None:
-            self.manager = TextBlockManager(self)
-        self.manager.window.lift()
-        target = self.manager.listing if self.records else self.manager.add_button
-        target.focus_force()
+        self.owner.open_settings(components=True)
 
     def close_manager(self):
-        if self.manager is not None:
-            manager, self.manager = self.manager, None
-            manager.window.destroy()
-
-
-class TextBlockManager:
-    """List independent notes, keeping actions available even at minimum size."""
-
-    def __init__(self, collection):
-        self.collection = collection
-        self.window = window = tk.Toplevel(collection.owner.root)
-        window.withdraw()
-        window.title(f"{APP_NAME} 文字块管理")
-        window.minsize(300, 220)
-        window.attributes("-topmost", True)
-        window.protocol("WM_DELETE_WINDOW", collection.close_manager)
-        window.bind("<Escape>", lambda _: collection.close_manager())
-        window.bind("<Control-n>", lambda _: collection.add() and "break")
-        self.apply_styles(collection.owner.theme)
-        self.font = tkfont.Font(root=window, font=FONT_BODY)
-        self.keys: list[str] = []
-        self.header = tk.Frame(window)
-        self.header.pack(fill="x", padx=16, pady=(10, 8))
-        self.heading = tk.Label(self.header, text="文字块", font=(*FONT_TITLE, "bold"), bd=0, padx=0)
-        self.heading.pack(side="left")
-        self.count = tk.Label(self.header, font=FONT_SMALL, bd=0, anchor="w")
-        self.count.pack(side="left", fill="x", expand=True, padx=8)
-        ttk.Button(self.header, text="×", style="Ghost.Workbench.TButton",
-                   command=collection.close_manager).pack(side="right")
-        bind_caption(window, self.header, self.heading, self.count)
-
-        # Reserve the footer before allocating remaining height to the list.
-        self.actions = tk.Frame(window)
-        self.actions.pack(side="bottom", fill="x", padx=16, pady=12)
-        self.add_button = ttk.Button(self.actions, text="新建文字块", style="Primary.Workbench.TButton",
-                                     command=collection.add)
-        self.add_button.pack(side="left")
-        self.edit_button = ttk.Button(self.actions, text="编辑", style="Workbench.TButton", command=self.edit_selected)
-        self.edit_button.pack(side="right")
-        self.remove_button = ttk.Button(self.actions, text="移除…", style="Ghost.Workbench.TButton",
-                                        command=self.remove_selected)
-        self.remove_button.pack(side="right", padx=(0, 4))
-        self.grip = ttk.Sizegrip(window, style="Workbench.TSizegrip")
-        self.grip.place(relx=1, rely=1, x=-2, y=-2, anchor="se")
-        self.rows = ttk.Frame(window, padding=(8, 8), style="Sidebar.Workbench.TFrame")
-        self.rows.pack(fill="both", expand=True, padx=16)
-        self.rows.columnconfigure(0, weight=1)
-        self.rows.rowconfigure(1, weight=1)
-        self.labels = tk.Frame(self.rows)
-        self.labels.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        self.column_labels = [tk.Label(self.labels, text=title, font=FONT_SMALL, bd=0, anchor="e" if title == "大小" else "w")
-                              for title in ("内容", "样式", "大小")]
-        self.listing = ttk.Treeview(self.rows, columns=("effect", "scale"), show="tree", selectmode="browse",
-                                    height=1, style="Workbench.Treeview", takefocus=True)
-        self.listing.column("#0", width=170, minwidth=50, stretch=True)
-        self.listing.column("effect", width=112, minwidth=112, stretch=False)
-        self.listing.column("scale", width=60, minwidth=60, stretch=False, anchor="e")
-        self.scroll = ttk.Scrollbar(self.rows, command=self.listing.yview, style="Workbench.Vertical.TScrollbar")
-        self.scroll.grid(row=1, column=1, sticky="ns")
-        self.listing.configure(yscrollcommand=partial(sync_scrollbar, self.scroll))
-        self.listing.grid(row=1, column=0, sticky="nsew")
-        self.listing.bind("<<TreeviewSelect>>", self.update_actions)
-        self.listing.bind("<Configure>", self.layout)
-        self.listing.bind("<Double-Button-1>", self.double_click)
-        self.listing.bind("<Return>", self.edit_selected)
-        self.listing.bind("<F2>", self.edit_selected)
-        self.listing.bind("<Delete>", self.remove_selected)
-        self.empty = tk.Label(self.rows, font=FONT_BODY, bd=0, justify="center",
-                              text="暂无文字块\n新建后可单独设置样式和位置")
-        self.refresh()
-        self.apply_theme(collection.owner.theme)
-        window.geometry("464x316")
-        window.update_idletasks()
-        width, height = win_api.prepare_settings_frame(window)
-        x, y = collection.owner.root.winfo_pointerxy()
-        location = win_api.clamp_window(window, x - width // 2, y - height // 2, width, height, margin=8)
-        win_api.place_window(window, *location)
-        window.deiconify()
-
-    def apply_styles(self, theme):
-        colors = settings_palette(theme)
-        configure_settings_styles(self.collection.owner.root, colors, _png)
-        return colors
-
-    def apply_theme(self, theme):
-        colors = self.apply_styles(theme)
-        for widget in (self.window, self.header, self.actions, self.heading, self.count):
-            widget.configure(bg=colors["bg"])
-        self.heading.configure(fg=colors["text"])
-        self.count.configure(fg=colors["muted"])
-        self.labels.configure(bg=colors["sidebar"])
-        for widget in (*self.column_labels, self.empty):
-            widget.configure(bg=colors["sidebar"], fg=colors["muted"])
-        win_api.set_title_theme(self.window, theme["mode"] == "dark", background=colors["bg"],
-                                foreground=colors["text"], border=colors["border"])
-
-    def selected(self):
-        selected = self.listing.selection()
-        return self.keys[int(selected[0])] if selected else None
-
-    def layout(self, _event=None):
-        width = self.listing.winfo_width()
-        if width <= 1 or not self.keys:
-            return
-        wide = width >= 350
-        effect_width = 112 if wide else 0
-        columns = ("effect", "scale") if wide else ("scale",)
-        if tuple(self.listing.cget("displaycolumns")) != columns:
-            self.listing.configure(displaycolumns=columns)
-        text_width = width - 60 - effect_width
-        content, effect, scale = self.column_labels
-        self.labels.configure(height=self.font.metrics("linespace"))
-        content.place(x=20, y=0, width=max(1, text_width - 20))
-        if wide:
-            effect.place(x=text_width, y=0, width=effect_width)
-        else:
-            effect.place_forget()
-        scale.place(x=width - 60, y=0, width=48)
-        for index, key in enumerate(self.keys):
-            block = self.collection.records[key]
-            preview = " ".join(block["text"].split()) or "（空白文字块）"
-            if key in self.collection.drafts:
-                preview = "未保存 · " + preview
-            label = _ellipsize(preview, max(12, text_width - 36), self.font)
-            style = TEXT_EFFECT_NAMES.get(block["text_effect"], "普通文字")
-            self.listing.item(str(index), text=label, values=(style, f'{block["widget_scale"]:.0%}  '))
-
-    def refresh(self):
-        selected = self.selected()
-        old_index = self.keys.index(selected) if selected in self.keys else 0
-        self.keys = list(self.collection.records)
-        self.count.configure(text=f"{len(self.keys)} 个")
-        self.listing.delete(*self.listing.get_children())
-        if self.keys:
-            self.empty.place_forget()
-            self.labels.grid()
-            self.listing.grid()
-            for index in range(len(self.keys)):
-                self.listing.insert("", "end", iid=str(index))
-            index = self.keys.index(selected) if selected in self.keys else min(old_index, len(self.keys) - 1)
-            self.layout()
-            self.listing.selection_set(str(index))
-            self.listing.focus(str(index))
-            self.listing.see(str(index))
-        else:
-            self.labels.grid_remove()
-            self.listing.grid_remove()
-            self.scroll.grid_remove()
-            self.empty.place(relx=.5, rely=.5, anchor="center")
-        self.update_actions()
-
-    def update_actions(self, _event=None):
-        state = ("!disabled",) if self.selected() else ("disabled",)
-        self.edit_button.state(state)
-        self.remove_button.state(state)
-
-    def double_click(self, event):
-        if self.listing.identify_row(event.y):
-            self.edit_selected()
-
-    def edit_selected(self, _event=None):
-        key = self.selected()
-        if key is not None:
-            self.collection.close_manager()
-            self.collection.owner.show_overlay()
-            self.collection.get_window(key).begin_edit()
-
-    def remove_selected(self, _event=None):
-        key = self.selected()
-        if key is not None:
-            self.collection.remove(key)
+        window = self.owner.settings
+        if window is not None and self.manager is not None:
+            if window.dirty or window.editor.edit_modified():
+                window.lift()
+                window.show_notice("请先保存或取消提示内容的修改", "danger")
+                return False
+            window.close()
+        return True

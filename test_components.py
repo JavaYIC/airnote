@@ -1,4 +1,5 @@
 """Exercise independent components through real Tk and Win32 event loops."""
+import tkinter as tk
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -6,10 +7,11 @@ from unittest.mock import patch
 import app
 import test_workflows as workflows
 import win_api
-from desktop_layout import views
+from desktop_layout import Builtin, views
 from hover_gear import HOLD_SECONDS, WM_MOUSEMOVE
 from model import load_config, new_text_block
 from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP
+from test_ui import descendants
 
 
 class ComponentWindows(unittest.TestCase):
@@ -163,3 +165,122 @@ class ComponentWindows(unittest.TestCase):
             self.root.update()
             self.assertTrue(self.root.winfo_ismapped())
             self.assertEqual(h.display_text, "日常提醒")
+
+    def test_manager_live_actions_menu_keys_and_no_stale_opacity_write(self):
+        h = self.start(text_blocks={"text": new_text_block("同名键")})
+        h.blocks.open_manager()
+        m = h.blocks.manager
+        w = h.settings
+        w.geometry("548x430")
+        self.root.update()
+        self.assertEqual(w.notebook.select(), str(w.components_page))
+
+        def choose(button, name):
+            button.invoke()
+            self.root.update()
+            items = {item.cget("text").strip(): item for item in descendants(h.menu) if isinstance(item, tk.Button)}
+            self.assertIn(name, items)
+            items[name].invoke()
+            self.root.update()
+
+        choose(m.add_button, "番茄钟")
+        choose(m.add_button, "倒计时")
+        self.assertEqual(len(m.keys), 4)
+        self.assertEqual(m.selected(), Builtin("countdown"))
+        self.assertEqual(len(h.desktop.windows), 2)
+        for button in (m.edit_button, m.pin_button, m.run_button, m.size_button, m.opacity_button,
+                       m.visible_button, m.remove_button, m.add_button, m.global_button):
+            self.assertTrue(button.winfo_ismapped())
+            self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+        m.run_button.invoke()
+        row = m.timer_rows["countdown"]
+        self.assertIn("计时中", m.listing.set(row, "state"))
+        with patch.object(m, "refresh", side_effect=AssertionError("不得重建列表")):
+            h.poll()
+            m.run_button.invoke()
+        self.assertIn("已暂停", m.listing.set(row, "state"))
+        m.focus_list()
+        m.listing.event_generate("<space>")
+        self.root.update()
+        self.assertNotIn("countdown", h.desktop.windows)
+        choose(m.add_button, "显示倒计时")
+        self.assertIn("countdown", h.desktop.windows)
+        for key in ("text", Builtin("text"), Builtin("countdown")):
+            m.select(key)
+            choose(m.size_button, "150%")
+            choose(m.opacity_button, "75%")
+            m.pin_button.invoke()
+            self.root.update()
+            self.assertEqual(m.record(key)["widget_scale"], 1.5)
+            self.assertFalse(m.record(key)["topmost"])
+        self.assertEqual(h.desktop.windows["pomodoro"].widget_scale, 1)
+        self.assertEqual(w.opacity_var.get(), .75)
+        w.notebook.select(w.appearance_page)
+        self.root.update()
+        h.change_widget("pomodoro")
+        self.assertEqual(w.opacity_var.get(), 1)
+        w.close()
+        self.assertIsNone(h.blocks.manager)
+        saved = load_config(self.flow.path)
+        self.assertEqual(views(saved)["pomodoro"]["opacity"], 1)
+        self.assertEqual(views(saved)["text"]["opacity"], .75)
+        self.assertEqual(saved["text_blocks"]["text"]["opacity"], .75)
+
+    def test_unsaved_binding_draft_survives_component_changes(self):
+        h = self.start(text_blocks={"k": new_text_block("额外")})
+        w = self.flow.settings()
+        w.editor.replace("1.0", "end-1c", "草稿内容")
+        self.root.update()
+        h.blocks.open_manager()
+        self.root.update()
+        m = w.components
+        m.add("pomodoro")
+        m.edit_selected()
+        self.assertFalse(h.editing)
+        m.select("k")
+        m.edit_selected()
+        self.assertFalse(h.blocks.windows["k"].editing)
+        self.assertFalse(h.blocks.add())
+        self.assertTrue(w.dirty)
+        self.assertEqual(load_config(self.flow.path)["fallback"], "日常提醒")
+        w.save_button.invoke()
+        self.root.update()
+        self.assertEqual(h.display_text, "草稿内容")
+        self.assertTrue(views(load_config(self.flow.path))["pomodoro"]["visible"])
+        m.select(Builtin("pomodoro"))
+        m.edit_button.invoke()
+        self.assertTrue(h.editing)
+        self.assertIsNone(h.settings)
+        h.timer_fields["focus_seconds"].set("47")
+        h.timer_save.invoke()
+        self.root.update()
+        self.assertEqual(h.widget, "text")
+        self.assertEqual(h.display_text, "草稿内容")
+        self.assertEqual(h.desktop.windows["pomodoro"].display_text, "47:00")
+        self.assertEqual(load_config(self.flow.path)["timers"]["focus_seconds"], 47 * 60)
+
+    def test_edit_hidden_from_manager_preserves_visibility_and_pause_runs_off_screen(self):
+        h = self.start(widget="countdown")
+        h.blocks.open_manager()
+        self.root.update()
+        m = h.blocks.manager
+        m.visible_button.invoke()
+        self.assertFalse(h.root.winfo_ismapped())
+        m.run_button.invoke()
+        self.assertTrue(h.timers["countdown"].running)
+        m.edit_button.invoke()
+        self.assertTrue(h.editing)
+        self.assertTrue(h.root.winfo_ismapped())
+        h.timer_save.invoke()
+        self.root.update()
+        self.assertFalse(h.root.winfo_ismapped())
+        self.assertFalse(views(h.config)["countdown"]["visible"])
+        self.assertTrue(h.timers["countdown"].running)
+        h.hotkey.check.return_value = (False, True)
+        h.poll_visibility()
+        self.root.update()
+        self.assertIsNotNone(h.blocks.manager)
+        h.blocks.manager.run_button.invoke()
+        self.assertFalse(h.timers["countdown"].running)
+        h.blocks.manager.visible_button.invoke()
+        self.assertTrue(self.root.winfo_ismapped())

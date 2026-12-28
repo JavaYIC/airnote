@@ -1887,10 +1887,10 @@ class DesktopFlows(unittest.TestCase):
         self.assertNotIn(key, load_config(self.path)["profiles"])
 
     def test_manager_empty_minimum_width_keyboard_cancel_and_removal(self):
-        h = self.start()
+        h = self.start(widget_layouts={})
         h.blocks.open_manager()
         manager = require(h.blocks.manager)
-        manager.window.geometry("300x220")
+        manager.window.geometry("548x430")
         self.root.update()
         self.assertTrue(manager.empty.winfo_ismapped())
         self.assertTrue(manager.edit_button.instate(["disabled"]))
@@ -1900,6 +1900,10 @@ class DesktopFlows(unittest.TestCase):
             self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
             self.assertGreaterEqual(button.winfo_height(), button.winfo_reqheight())
         manager.add_button.invoke()
+        self.root.update()
+        add = next(button for button in descendants(require(h.menu))
+                   if isinstance(button, tk.Button) and button.cget("text").strip() == "新建文字块")
+        add.invoke()
         self.root.update()
         block = next(iter(h.blocks.windows.values()))
         block.editor.replace("1.0", "end-1c", "文字很长 " * 60)

@@ -325,7 +325,11 @@ class DeskHint(InlineTextEditing):
             if report or isinstance(error, ConfigConflict):
                 messagebox.showerror("保存失败", self.save_error, parent=parent or self.settings or self.root)
             return False
+        previous = self.config
         self.config, self.config_revision = updated, revision
+        if self.settings and (primary(previous) != primary(updated)
+                              or previous.get("opacity") != updated.get("opacity")):
+            self.settings.sync_opacity()
         if any(isinstance(key, Builtin) for key in changes):
             self.desktop.sync()
         if changes:
@@ -499,6 +503,7 @@ class DeskHint(InlineTextEditing):
             self.blocks.hide_all()
             self.desktop.hide_all()
             self.root.withdraw()
+        self.blocks.refresh_manager()
 
     def apply_primary(self):
         """Apply a committed position and appearance without touching other windows."""
@@ -527,6 +532,8 @@ class DeskHint(InlineTextEditing):
             self.root.withdraw()
         self.desktop.sync()
         self.blocks.show_all()
+        if was_hidden:
+            self.blocks.refresh_manager()
         if self.editing:
             self.focus_editor()
             self.follow_format_bar(*win_api.window_position(self.root))
@@ -631,8 +638,11 @@ class DeskHint(InlineTextEditing):
             if not self.hidden and self.notice_timer is None:
                 self.show_pomodoro_progress()
         self.poll_ringtone(ended.get("countdown"), ended.get("pomodoro"))
-        if self.menu:
+        manager = self.blocks.manager
+        if self.menu or manager and manager.page.winfo_ismapped():
             self.update_tray_status()
+            if manager:
+                manager.tick()
 
     def update_tray_status(self):
         for kind, timer in self.timers.items():
@@ -1083,14 +1093,15 @@ class DeskHint(InlineTextEditing):
         if position is None:
             position = ((event.x_root, event.y_root) if event else
                         (self.root.winfo_rootx() + 8, self.root.winfo_rooty() + 24))
-        self.show_menu(items, position, width=TRAY_MENU_WIDTH if tray else POPUP_WIDTH, tray=tray)
+        with_icons = not choose_widget
+        self.show_menu(items, position, width=TRAY_MENU_WIDTH if with_icons else POPUP_WIDTH, tray=with_icons)
 
     def context_menu_items(self, *, tray):
         edit = MenuItem("编辑组件", self.begin_edit, icon="edit")
         pin = MenuItem("窗口置顶", self.toggle_pin, self.topmost, icon="pin")
         settings = MenuItem("设置…", self.open_settings, icon="settings")
         text_blocks = (MenuItem("新建文字块", self.blocks.add, icon="note"),
-                       MenuItem("管理文字块…", self.blocks.open_manager, icon="app"))
+                       MenuItem("桌面组件…", self.blocks.open_manager, icon="app"))
         visibility = MenuItem("显示组件" if self.hidden else "隐藏组件", self.toggle_hidden,
                               icon="show" if self.hidden else "hide")
         quit_item = MenuItem("退出", self.quit, icon="exit")
@@ -1115,7 +1126,8 @@ class DeskHint(InlineTextEditing):
             if modes:
                 items += (MenuHeading("显示方式"), *modes, None)
             return (*items, settings, None, quit_item)
-        items = (edit, pin, None, *text_blocks, None)
+        hide_this = MenuItem("隐藏此组件", partial(self.desktop.set_visible, self.widget, False), icon="hide")
+        items = (edit, pin, hide_this, None, *text_blocks, None)
         if modes:
             items += (*modes, None)
         return (*items, settings, None, visibility, quit_item)
@@ -1170,7 +1182,7 @@ class DeskHint(InlineTextEditing):
             if self.settings is not None:
                 self.settings.update_format_hint()
 
-    def open_settings(self):
+    def open_settings(self, *, components=False):
         if self.editing:
             self.show_overlay()
             self.notify("请先保存或取消编辑")
@@ -1179,10 +1191,12 @@ class DeskHint(InlineTextEditing):
         if self.settings and self.settings.winfo_exists():
             self.settings.lift()
             self.settings.focus_force()
-            return
-        self.refresh_foreground()
-        self.settings = SettingsWindow(self, APP_NAME)
-        self.settings.present()
+        else:
+            self.refresh_foreground()
+            self.settings = SettingsWindow(self, APP_NAME)
+            self.settings.present()
+        if components:
+            self.settings.show_components()
 
     def apply_theme(self):
         target = self.theme = get_theme(self.config.get("theme", DEFAULT_THEME))
@@ -1228,6 +1242,7 @@ class DeskHint(InlineTextEditing):
             self.apply_theme()
         if "opacity" in changes and not self.editing:
             self.preview_opacity(self.config["opacity"])
+        self.blocks.refresh_manager()
         return True
 
     def preview_opacity(self, opacity):
