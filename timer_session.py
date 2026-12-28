@@ -30,7 +30,8 @@ class TimerSession:
             if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
                 raise ValueError("不支持的计时进度格式")
             saved_at = data.get("saved_at")
-            if type(saved_at) not in (int, float) or not 0 <= saved_at <= 253402300799:
+            if (not isinstance(saved_at, (int, float)) or isinstance(saved_at, bool)
+                    or not 0 <= saved_at <= 253402300799):
                 raise ValueError("计时进度日期无效")
             service.restore(data.get("clocks"), self.wall_clock() - saved_at)
         except (TypeError, ValueError, RecursionError) as error:
@@ -46,7 +47,8 @@ class TimerSession:
             return True
         try:
             if self._invalid is not None:
-                backup = self.path.with_name(f"timer-session-{self._revision.hex()[:16]}.bak")
+                digest = sha256(self._invalid).hexdigest()[:16]
+                backup = self.path.with_name(f"timer-session-{digest}.bak")
                 if not backup.exists() or backup.read_bytes() != self._invalid:
                     atomic_write(backup, self._invalid, expected_revision=None)
             raw = json.dumps({"version": 1, "saved_at": self.wall_clock(), "clocks": states},

@@ -95,6 +95,25 @@ class ResumeClocks(unittest.TestCase):
         self.assertFalse(self.session.error)
         self.assertFalse((self.directory / "config.json").exists())
 
+    def test_missing_or_boolean_fields_cannot_be_treated_as_seconds(self):
+        self.c.start()
+        state = self.service.checkpoint()
+        for field in ("phase", "remaining", "saved_at"):
+            for bad in (None, False, True):
+                with self.subTest(field=field, value=bad):
+                    data = {"version": 1, "saved_at": 10, "clocks": {"countdown": state["countdown"].copy()}}
+                    fields = data if field == "saved_at" else data["clocks"]["countdown"]
+                    if bad is None:
+                        fields.pop(field)
+                    else:
+                        fields[field] = bad
+                    raw = json.dumps(data).encode()
+                    self.session.path.write_bytes(raw)
+                    self.setup_service()
+                    self.assertTrue(self.session.error)
+                    self.assertFalse(self.c.started)
+                    self.assertEqual(self.session.path.read_bytes(), raw)
+
     def test_failed_checkpoint_is_retriable_and_cannot_clobber_an_external_update(self):
         self.c.start()
         self.session.save(self.service.checkpoint())

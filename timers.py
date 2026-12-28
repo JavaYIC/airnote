@@ -152,9 +152,11 @@ class Timer:
         seconds = state.get("remaining")
         active, running = state.get("active"), state.get("running")
         allowed = ("countdown",) if self.kind == "countdown" else ("focus", "short_break", "long_break")
-        if (phase not in allowed or type(count) is not int or not 0 <= count < 2**31
+        if (not isinstance(phase, str) or phase not in allowed
+                or type(count) is not int or not 0 <= count < 2**31
                 or (self.kind == "countdown" and count != 0)
-                or type(seconds) not in (int, float) or not 0 <= seconds <= MAX_TIMER_SECONDS
+                or not isinstance(seconds, (int, float)) or isinstance(seconds, bool)
+                or not 0 <= seconds <= MAX_TIMER_SECONDS
                 or type(active) is not bool or type(running) is not bool or (running and not active)):
             raise ValueError("计时进度值无效")
         self.phase = phase
