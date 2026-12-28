@@ -33,10 +33,19 @@ def visible(config, kind):
     return views(config).get(kind, {}).get("visible", False)
 
 
+def multiple(config):
+    """Once the user combines built-ins, hiding one must not restore single-slot switching."""
+    return config.get("multiple_widgets", False) or sum(v["visible"] for v in views(config).values()) > 1
+
+
 def _write(config, slots, current):
     # Never store two copies of the same geometry. Older versions can still
     # read and move the primary view without invalidating any secondary views.
     result = {**config, "widget": current, "widget_layouts": slots}
+    if len(slots) < 2:
+        result.pop("multiple_widgets", None)
+    elif multiple(config) or sum(record["visible"] for record in slots.values()) > 1:
+        result["multiple_widgets"] = True
     if current in slots:
         record = slots[current]
         result.update({key: record[key] for key in DEFAULT_VIEW})
@@ -74,17 +83,28 @@ def remove_view(config, kind):
     return _write(config, slots, current)
 
 
-def select_view(config, kind, *, keep_current=False):
+def select_view(config, kind, *, origin=None, spare=None):
     """Quick-switch a single slot, or promote an already visible companion."""
     if kind not in WIDGET_KINDS:
         raise ValueError("未知桌面组件")
     current = primary(config)
     slots = views(config)
+    keep_current = multiple(config)
+    if current in slots and not slots[current]["position"] and origin is not None:
+        slots[current]["position"] = list(origin)
     was_visible = slots.get(kind, {}).get("visible", False)
     if kind not in slots:
         # Seed a first quick switch with the user's established single-window
         # settings. Further edits always target the chosen component alone.
-        slots[kind] = {key: config.get(key, value) for key, value in DEFAULT_VIEW.items()}
+        slots[kind] = (dict(DEFAULT_VIEW) if keep_current else
+                       {key: config.get(key, value) for key, value in DEFAULT_VIEW.items()})
+        if not keep_current and slots[kind]["position"] is None and origin is not None:
+            slots[kind]["position"] = list(origin)
+    if keep_current and not was_visible and spare is not None:
+        position = slots[kind]["position"]
+        occupied = any(other.get("visible") and other.get("position") == position for other in slots.values())
+        if position is None or occupied:
+            slots[kind]["position"] = list(spare)
     if not keep_current and not was_visible and current in slots and current != kind:
         slots[current]["visible"] = False
     slots[kind]["visible"] = True

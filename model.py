@@ -201,6 +201,8 @@ def validate(data):
     if not _valid_position(data.get("position")):
         raise ConfigError("窗口位置格式错误")
     _validate_text_blocks(data.get("text_blocks", {}))
+    if type(data.get("multiple_widgets", False)) is not bool:
+        raise ConfigError("多组件显示设置格式错误")
     layouts = data.get("widget_layouts", {})
     if not isinstance(layouts, dict):
         raise ConfigError("桌面组件列表格式错误")

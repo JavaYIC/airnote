@@ -158,6 +158,48 @@ class ComponentWindows(unittest.TestCase):
         self.assertTrue(b.hidden)
         self.assertFalse(load_config(self.flow.path)["text_blocks"]["b"]["visible"])
 
+    def test_default_anchor_and_quick_switch_keep_managed_windows_in_place(self):
+        h = self.start(position=None, widget_scale=1.25)
+        original = h.position
+        h.change_widget("countdown")
+        self.assertFalse(h.desktop.windows)
+        h.desktop.add("text")
+        note = h.desktop.windows["text"].position
+        self.assertNotEqual(note, original)
+        h.change_widget("text")
+        self.root.update()
+        self.assertEqual(h.position, note)
+        other = h.desktop.windows["countdown"].position
+        h.change_widget("pomodoro")
+        self.root.update()
+        self.assertEqual(h.content.text_scale, 1)
+        self.assertEqual(h.desktop.windows["text"].position, note)
+        self.assertEqual(h.desktop.windows["countdown"].position, other)
+        h.desktop.set_visible("text", False)
+        h.desktop.set_visible("countdown", False)
+        h.change_widget("text")
+        self.root.update()
+        self.assertIn("pomodoro", h.desktop.windows)
+        self.assertNotIn("countdown", h.desktop.windows)
+        self.assertEqual(h.position, note)
+
+    def test_tray_pomodoro_editor_keeps_default_note_and_countdown_anchors(self):
+        h = self.start(position=None, opacity=.8, widget_scale=1.25)
+        origin = h.position
+        h.desktop.add("countdown")
+        other = h.desktop.windows["countdown"].position
+        h.begin_edit(pomodoro=True)
+        self.root.update()
+        self.assertEqual(h.desktop.windows["text"].position, origin)
+        h.timer_save.invoke()
+        self.root.update()
+        self.assertEqual(h.desktop.windows["text"].position, origin)
+        self.assertEqual(h.desktop.windows["countdown"].position, other)
+        self.assertEqual(h.widget, "pomodoro")
+        self.assertEqual(h.widget_scale, 1)
+        self.assertEqual(len({origin, other, h.position}), 3)
+        self.assertEqual(views(load_config(self.flow.path))["text"]["opacity"], .8)
+
     def test_remove_pauses_only_confirmed_timer_and_reconciles_even_if_globally_hidden(self):
         h = self.start(widget="countdown")
         h.desktop.add("pomodoro")

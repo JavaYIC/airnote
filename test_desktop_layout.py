@@ -66,6 +66,24 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(data["timers"], original["timers"])
         self.assertEqual(list(views(add_view(data, "countdown", (10, 22)))), ["countdown"])
 
+    def test_multi_window_policy_survives_hiding_and_reload_until_removal(self):
+        original = {**initial_config(), "widget_scale": 1.55}
+        combined = add_view(original, "countdown", (72, 206))
+        hidden = update_view(combined, "countdown", visible=False)
+        loaded = decode_config(encode_config(hidden))
+        selected = select_view(loaded, "pomodoro", origin=(72, 70), spare=(300, 80))
+        slots = views(selected)
+        self.assertEqual(slots["text"]["position"], [72, 70])
+        self.assertTrue(slots["text"]["visible"])
+        self.assertFalse(slots["countdown"]["visible"])
+        self.assertEqual(slots["pomodoro"]["position"], [300, 80])
+        self.assertEqual(slots["pomodoro"]["widget_scale"], 1)
+        single = remove_view(remove_view(selected, "countdown"), "text")
+        self.assertNotIn("multiple_widgets", single)
+        self.assertFalse(visible(select_view(single, "text"), "pomodoro"))
+        with self.assertRaises(ConfigError):
+            encode_config({**original, "multiple_widgets": 1})
+
     def test_block_name_cannot_collide_with_timer_and_pending_zoom_cannot_revive_a_removed_view(self):
         saved = add_view(initial_config(), "countdown", (180, 21))
         saved["text_blocks"] = {"countdown": new_text_block("x")}
