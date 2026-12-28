@@ -196,7 +196,7 @@ class _StaggeredText(ABC):
 
     def _schedule(self):
         if self.job is None and self.animated and self.glyphs and self.canvas.winfo_ismapped():
-            self.job = self.canvas.after(FRAME_MS, self._draw_frame)
+            self.job = self.canvas.schedule_frame(FRAME_MS, self._draw_frame)
 
     def _configure_fonts(self, font):
         options = font.configure()

@@ -57,7 +57,7 @@ class AsciiText:
     def _queue_frame(self):
         if (self.job is None and self.animated and self.lines and
                 self.animated_pixels <= MAX_ANIMATED_PIXELS and self.canvas.winfo_ismapped()):
-            self.job = self.canvas.after(FRAME_MS, self._draw_frame)
+            self.job = self.canvas.schedule_frame(FRAME_MS, self._draw_frame)
 
     def _click(self, event):
         if self.animated and self.canvas.text_effect == "ascii" and self.lines:
@@ -93,7 +93,11 @@ class AsciiText:
         self.last_frame = now
         self.ripples = [(x, y, began) for x, y, began in self.ripples if now - began < 1.2]
         span = max(self.canvas.winfo_width(), self.canvas.winfo_height())
+        top = self.canvas.canvasy(0)
+        bottom = top + self.canvas.winfo_height()
         for line in self.lines:
+            if line.y >= bottom or line.y + line.raster.height <= top:
+                continue
             center_x = line.x + line.raster.width / 2
             center_y = line.y + line.raster.height / 2
             pointer = None if self.pointer is None else (self.pointer[0] - center_x, self.pointer[1] - center_y)

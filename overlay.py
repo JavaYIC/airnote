@@ -3,6 +3,8 @@ import re
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Iterable
+from math import ceil
+from weakref import WeakSet
 
 from ascii_text import AsciiText
 from book_clock import book_clock
@@ -79,9 +81,22 @@ def rounded(canvas, x, y, right, bottom, radius, **options):
 Effect = WaveText | JellyText | AsciiText | TechText | GlitchText
 
 
+class AnimationBudget:
+    """Share a frame rate ceiling across notes in this application only."""
+
+    FRAMES_PER_SECOND = 80
+
+    def __init__(self):
+        self.active: WeakSet[tk.Canvas] = WeakSet()
+
+    def delay(self, base_ms):
+        return max(base_ms, ceil(1000 * len(self.active) / self.FRAMES_PER_SECOND))
+
+
 class HintList(tk.Canvas):
-    def __init__(self, parent, theme=None, *, transparent=False):
+    def __init__(self, parent, theme=None, *, transparent=False, frame_budget=None):
         self.theme = theme or get_theme(None)
+        self.frame_budget = frame_budget if frame_budget is not None else AnimationBudget()
         self.transparent = transparent
         super().__init__(parent, bg=TEXT_KEY if transparent else self.theme["panel"], highlightthickness=0,
                          borderwidth=0, width=WIDTH, height=1, yscrollincrement=20)
@@ -116,7 +131,12 @@ class HintList(tk.Canvas):
         self.bind("<Unmap>", self._unmap, add="+")
         self.bind("<Destroy>", lambda _event: self.clear_effects(), add="+")
 
+    def schedule_frame(self, base_ms, callback):
+        self.frame_budget.active.add(self)
+        return self.after(self.frame_budget.delay(base_ms), callback)
+
     def _unmap(self, _event):
+        self.frame_budget.active.discard(self)
         for effect in self.effect_renderers.values():
             effect.stop()
         self.update_gear_at(None, None)
@@ -133,6 +153,7 @@ class HintList(tk.Canvas):
             renderer.resume()
 
     def clear_effects(self):
+        self.frame_budget.active.discard(self)
         self.comic_pages = None
         for renderer in self.effect_renderers.values():
             renderer.clear()

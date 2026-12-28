@@ -103,7 +103,7 @@ class GlitchText:
             self._schedule()
 
     def _schedule(self):
-        self.job = self.canvas.after(FRAME_MS, self._frame)
+        self.job = self.canvas.schedule_frame(FRAME_MS, self._frame)
 
     def _font(self, font):
         size = int(font.cget("size"))

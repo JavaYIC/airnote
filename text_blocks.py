@@ -35,7 +35,8 @@ class TextBlock(InlineTextEditing):
         self.content_height = 1
         self.edit_scale = tk.DoubleVar(self.root, self.widget_scale)
 
-        self.content = HintList(self.root, self.theme, transparent=True)
+        self.content = HintList(self.root, self.theme, transparent=True,
+                                frame_budget=collection.owner.content.frame_budget)
         self.content.pack(fill="both", expand=True)
         self.content.set_gear(lambda _event: self.begin_edit(), self.drop_gear)
         self.content.bind("<Button-3>", self.open_menu)

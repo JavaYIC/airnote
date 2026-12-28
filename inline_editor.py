@@ -417,7 +417,8 @@ class InlineTextEditing(ABC):
                                    self.overlay_height(), self.editor.yview()[0])
         (x, y), edit_width, edit_height, scroll = self.preview_origin
         if self.preview_canvas is None:
-            self.preview_canvas = HintList(self.root, theme, transparent=True)
+            self.preview_canvas = HintList(self.root, theme, transparent=True,
+                                           frame_budget=self.content.frame_budget)
             self.preview_canvas.bind("<Control-MouseWheel>", self.zoom_with_wheel)
         canvas = self.preview_canvas
         pad = self.content.right_padding(4) - canvas.right_padding(4)

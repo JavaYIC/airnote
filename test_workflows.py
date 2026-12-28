@@ -688,6 +688,38 @@ class DesktopFlows(unittest.TestCase):
         self.assertIsNone(require(h.preview_canvas).effect_renderers["wave"].job)
         self.assertEqual(self.path.read_bytes(), original)
 
+    def test_frame_budget_tracks_visible_animated_notes_and_preview_only(self):
+        self.animations.return_value = True
+        blocks = {key: {**new_text_block("Note"), "text_effect": key}
+                  for key in ("jelly", "ascii", "tech", "glitch")}
+        h = self.start(fallback="Note", text_effect="wave", text_blocks=blocks)
+        canvases = [h.content, *(note.content for note in h.blocks.windows.values())]
+        budget = h.content.frame_budget
+        for _ in range(2):
+            self.assertEqual(set(budget.active), set(canvases))
+            self.assertGreaterEqual(budget.delay(24), 1000 * len(canvases) / budget.FRAMES_PER_SECOND)
+            h.toggle_hidden()
+            self.root.update()
+            self.assertFalse(budget.active)
+            for canvas in canvases:
+                self.assertIsNone(canvas.raster.job)
+                self.assertFalse(any(effect.job for effect in canvas.effect_renderers.values()))
+            h.toggle_hidden()
+            self.root.update()
+        h.begin_edit()
+        h.show_inline_preview("effect", "wave")
+        self.root.update()
+        preview = require(h.preview_canvas)
+        self.assertIs(preview.frame_budget, budget)
+        self.assertIn(preview, budget.active)
+        self.assertNotIn(h.content, budget.active)
+        self.animations.return_value = False
+        h.next_motion_check = 0
+        h.poll()
+        self.root.update()
+        self.assertFalse(budget.active)
+        self.assertEqual(budget.delay(24), 24)
+
     def test_pollers_reschedule_after_transient_error_without_swallowing_it(self):
         h = self.start()
         for name, loop, timer in (("poll", h.poll_loop, "poll_timer"),
