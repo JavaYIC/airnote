@@ -57,6 +57,7 @@ from timers import (
     format_time,
     parse_timer_fields,
 )
+from wheel_zoom import WheelZoom
 
 # Keep the original data folder so existing notes and settings load in NotePop.
 CONFIG_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "DeskHint" / "config.json"
@@ -102,6 +103,7 @@ class DeskHint(InlineTextEditing):
         self.map_timer = None
         self.startup_timer = None
         self.theme_timer = self.notice_timer = None
+        self.zoom = WheelZoom(root, self.flush_zoom)
         position = self.config.get("position")
         self.position = (position[0], position[1]) if position else None
         self.width = self.preferred_width()
@@ -255,7 +257,7 @@ class DeskHint(InlineTextEditing):
 
     @property
     def widget_scale(self):
-        return self.config.get("widget_scale", 1.0)
+        return self.zoom.scale(None, self.config.get("widget_scale", 1.0))
 
     @property
     def pomodoro_style(self):
@@ -282,10 +284,18 @@ class DeskHint(InlineTextEditing):
 
     def persist(self, updated, *, report=True, parent=None):
         """Publish the in-memory snapshot only after a successful disk write."""
+        changes = self.zoom.take()
+        updated = self.zoom.merge(changes, self.config, updated)
         try:
             revision = save_config(CONFIG_PATH, updated, expected_revision=self.config_revision,
                                    before_replace=save_previous)
         except (OSError, ValueError) as error:
+            for key, change in changes.items():
+                if key is None:
+                    self.position = change.original
+                    self.reposition()
+                elif key in self.blocks.windows and change.original is not None:
+                    self.blocks.windows[key].fit_monitor(*change.original, repaint=True)
             self.save_error = str(error)
             if isinstance(error, ConfigConflict):
                 try:
@@ -298,7 +308,12 @@ class DeskHint(InlineTextEditing):
                 messagebox.showerror("保存失败", self.save_error, parent=parent or self.settings or self.root)
             return False
         self.config, self.config_revision = updated, revision
+        if any(key is not None for key in changes):
+            self.blocks.refresh_manager()
         return True
+
+    def flush_zoom(self):
+        return not self.zoom.pending or self.persist(self.config)
 
     def confirm_recovery(self, error, backup):
         return messagebox.askyesno("恢复 NotePop 配置",
@@ -340,7 +355,7 @@ class DeskHint(InlineTextEditing):
                                "当前配置会先备份。恢复后程序将退出，重新打开即可使用。",
                                "恢复并退出", confirm=True):
             return
-        if window is self.settings and ready() and self.persist(data, parent=window):
+        if window is self.settings and ready() and self.flush_zoom() and self.persist(data, parent=window):
             if not self.session.save({}):
                 messagebox.showwarning("计时进度未清除", self.session.error, parent=window)
             self.root.destroy()
@@ -443,14 +458,10 @@ class DeskHint(InlineTextEditing):
 
     def save_wheel_scale(self, scale):
         position = self.position
-        updated = {**self.config, "widget_scale": scale}
         if self.position is not None:
             self.fit_monitor(*self.position, repaint=True, anchored=True, scale=scale)
-        if self.widget != "pomodoro" and self.position is not None and self.position != position:
-            updated["position"] = list(self.position)
-        if not self.persist(updated):
-            self.position = position
-            self.reposition()
+        fitted = self.position if self.widget != "pomodoro" else None
+        self.zoom.queue(None, scale, position, fitted)
 
     def toggle_pin(self):
         if self.save_appearance(topmost=not self.topmost):
@@ -534,6 +545,7 @@ class DeskHint(InlineTextEditing):
         if event.widget != self.root:
             return
         self.closed = True
+        self.zoom.take()
         self.ringtone.close()
         for timer in (self.menu_timer, self.theme_timer, self.notice_timer, self.map_timer, self.startup_timer,
                       self.poll_timer, self.visibility_timer, self.dial_warmup):
@@ -733,6 +745,8 @@ class DeskHint(InlineTextEditing):
         self.notice_timer = self.root.after(2500, self.default_status)
 
     def begin_edit(self, *, pomodoro=False):
+        if not self.flush_zoom():
+            return
         if self.settings and self.settings.winfo_exists():
             # A binding dialog can hold an unsaved path before the settings
             # page itself is marked dirty. Leave that modal in charge.
@@ -1094,6 +1108,8 @@ class DeskHint(InlineTextEditing):
             self.show_overlay()
             self.notify("请先保存或取消编辑")
             return
+        if kind == self.widget and not self.flush_zoom():
+            return
         if kind in self.timers and kind != self.widget:
             # Paint the clock before a potentially slow flush of the settings file.
             # The committed configuration remains untouched if the write fails.
@@ -1203,6 +1219,8 @@ class DeskHint(InlineTextEditing):
             self.settings.close()
             if self.settings is not None:
                 return
+        if not self.flush_zoom():
+            return
         self.update_timers()
         saved = self.session.save(self.timer_service.checkpoint(closing=True))
         if not saved and not messagebox.askyesno("计时进度未保存", f"{self.session.error}\n仍要退出吗？",

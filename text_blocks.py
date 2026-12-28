@@ -55,7 +55,7 @@ class TextBlock(InlineTextEditing):
 
     @property
     def widget_scale(self):
-        return self.config["widget_scale"]
+        return self.collection.owner.zoom.scale(self.key, self.config["widget_scale"])
 
     @property
     def topmost(self):
@@ -159,6 +159,8 @@ class TextBlock(InlineTextEditing):
         if self.editing:
             self.show_overlay()
             return
+        if not self.collection.owner.flush_zoom():
+            return
         self.close_menu()
         self.edit_original_position = self.position
         self.edit_position_changed = False
@@ -178,8 +180,7 @@ class TextBlock(InlineTextEditing):
     def save_wheel_scale(self, scale):
         previous = self.position
         self.fit_monitor(*previous, repaint=True, scale=scale)
-        if not self.collection.update(self.key, widget_scale=scale, position=list(self.position)):
-            self.fit_monitor(*previous, repaint=True)
+        self.collection.owner.zoom.queue(self.key, scale, previous, self.position)
 
     def save_edit(self):
         if not self.editing:
@@ -282,6 +283,8 @@ class TextBlocks:
         return self.windows[key]
 
     def add(self):
+        if not self.owner.flush_zoom():
+            return None
         key = uuid4().hex
         data = new_text_block("新建文字块")
         data["position"] = list(self.next_position())

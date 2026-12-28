@@ -2094,6 +2094,77 @@ class DesktopFlows(unittest.TestCase):
             h.finish_edit()
         self.assertIsNone(load_config(self.path)["text_color"])
 
+    def test_wheel_burst_paints_immediately_then_commits_all_notes_once(self):
+        h = self.start(fallback="主便签", text_blocks={"a": new_text_block("第二块")})
+        block = h.blocks.windows["a"]
+        data = self.path.read_bytes()
+        with patch("app.save_config", wraps=save_config) as writer:
+            for _ in range(10):
+                h.zoom_with_wheel(SimpleNamespace(delta=120))
+            for _ in range(4):
+                block.zoom_with_wheel(SimpleNamespace(delta=-120))
+            self.assertEqual((h.content.text_scale, block.content.text_scale), (1.5, .8))
+            self.assertEqual((h.widget_scale, block.widget_scale), (1.5, .8))
+            self.assertEqual(self.path.read_bytes(), data)
+            self.assertEqual((h.config["widget_scale"], block.config["widget_scale"]), (1., 1.))
+            writer.assert_not_called()
+            self.root.after(360, self.root.quit)
+            self.root.mainloop()
+            writer.assert_called_once()
+        self.assertFalse(h.zoom.pending)
+        self.assertIsNone(h.zoom.job)
+        saved = load_config(self.path)
+        self.assertEqual((saved["widget_scale"], saved["text_blocks"]["a"]["widget_scale"]), (1.5, .8))
+
+    def test_zoom_merges_with_other_changes_and_flushes_on_edit_switch_and_exit(self):
+        h = self.start(fallback="主便签", text_blocks={"a": new_text_block("第二块")})
+        block = h.blocks.windows["a"]
+        with patch("app.save_config", wraps=save_config) as writer:
+            block.save_wheel_scale(1.25)
+            h.save_wheel_scale(1.35)
+            self.assertTrue(h.save_appearance(topmost=False))
+            writer.assert_called_once()
+        saved = load_config(self.path)
+        self.assertFalse(saved["topmost"])
+        self.assertEqual((saved["widget_scale"], saved["text_blocks"]["a"]["widget_scale"]), (1.35, 1.25))
+        block.save_wheel_scale(1.15)
+        block.begin_edit()
+        self.assertEqual(block.edit_scale.get(), 1.15)
+        block.edit_scale.set(.85)
+        block.finish_edit()
+        self.assertEqual(load_config(self.path)["text_blocks"]["a"]["widget_scale"], 1.15)
+        h.save_wheel_scale(1.55)
+        h.change_widget("countdown")
+        self.assertEqual(load_config(self.path)["widget_scale"], 1.55)
+        self.assertFalse(h.zoom.pending)
+        h.save_wheel_scale(.95)
+        block.save_wheel_scale(1.8)
+        h.quit()
+        self.closed = h.closed
+        self.assertTrue(self.closed)
+        saved = load_config(self.path)
+        self.assertEqual((saved["widget_scale"], saved["text_blocks"]["a"]["widget_scale"]), (.95, 1.8))
+        self.assertEqual(saved["widget"], "countdown")
+
+    def test_zoom_write_failure_restores_geometry_and_cannot_recreate_a_removed_block(self):
+        h = self.start(fallback="主便签", text_blocks={"a": new_text_block("第二块")})
+        block = h.blocks.windows["a"]
+        positions = h.position, block.position
+        h.save_wheel_scale(1.65)
+        block.save_wheel_scale(1.55)
+        with patch("app.save_config", side_effect=OSError("磁盘已满")), patch("app.messagebox.showerror") as error:
+            self.assertFalse(h.flush_zoom())
+            error.assert_called_once()
+        self.assertEqual((h.content.text_scale, block.content.text_scale), (1, 1))
+        self.assertEqual((h.position, block.position), positions)
+        self.assertIsNone(h.zoom.job)
+        self.assertFalse(h.zoom.pending)
+        block.save_wheel_scale(1.25)
+        with patch("text_blocks.messagebox.askyesno", return_value=True):
+            h.blocks.remove("a")
+        self.assertTrue(h.flush_zoom())
+        self.assertNotIn("a", load_config(self.path)["text_blocks"])
+
     def test_only_one_render_per_zoom_and_preview(self):
         h = self.start(text_effect="ascii", fallback="NotePop")
         with patch.object(h.content, "render", wraps=h.content.render) as render:
