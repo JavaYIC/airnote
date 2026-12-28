@@ -1,6 +1,6 @@
 # NotePop 桌面便签
 
-Windows 桌面悬浮组件，支持倒计时、自定义文字和番茄钟。平时只显示文字或数字，周围的透明区域可直接点到下方窗口。
+Windows 桌面悬浮组件。便签、倒计时和番茄钟可以同时显示，各自设置位置、大小和样式。平时只显示文字或数字，周围的透明区域可直接点到下方窗口。
 
 **[下载 NotePop.exe](https://github.com/JavaYIC/airnote/releases/latest/download/NotePop.exe)** · **[更新日志](CHANGELOG.md)** · Windows 10/11（64 位），下载后双击运行。
 
