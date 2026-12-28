@@ -27,7 +27,8 @@ class LocalAlarm(unittest.TestCase):
                 player.play("first", preview=True)
                 self.assertTrue(entered.wait(2))
                 worker = player._worker
-                self.assertIsNotNone(worker)
+                if worker is None:
+                    self.fail("Playback didn't create a worker")
                 for i in range(25):
                     player.play(str(i))
                     self.assertIs(player._worker, worker)
@@ -56,6 +57,8 @@ class LocalAlarm(unittest.TestCase):
                 player.play("first")
                 self.assertTrue(entered.wait(2))
                 worker = player._worker
+                if worker is None:
+                    self.fail("Playback didn't create a worker")
                 player.play("second")
                 player.stop()
                 self.assertFalse(player.active)

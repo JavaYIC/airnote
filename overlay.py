@@ -109,7 +109,7 @@ class HintList(tk.Canvas):
         self.timer_caption = tkfont.Font(root=parent, family=FONT_BODY[0], size=FONT_BODY[1])
         self.text_scale = 1.0
         self.timer_content = self.timer_layout = None
-        self.gear = None
+        self.gear: HoverGear | None = None
         self.text = ""
         self.plain = False
         self.layout_width = WIDTH

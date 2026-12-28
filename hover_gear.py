@@ -159,7 +159,7 @@ class GearLayer:
     """An owned, non-activating Windows surface with a per-pixel alpha hit area."""
 
     def __init__(self, owner):
-        self.hwnd = None
+        self.hwnd: int | None = None
         self.visible = False
         self.press: GearPress | None = None
         self.watch_button = False
@@ -274,7 +274,8 @@ class HoverGear(tk.Canvas):
                          width=GEAR_SIZE, height=GEAR_SIZE, cursor="hand2")
         self.command = command
         self.on_drop = on_drop
-        self.layer = self.origin = self.surface = self.image = None
+        self.layer: GearLayer | None = None
+        self.origin = self.surface = self.image = None
         self.hovered = False
         self.tk_press: GearPress | None = None
         self.input_job = self.drag_origin = self.grip = None

@@ -104,7 +104,7 @@ class DeskHint(InlineTextEditing):
         self.current = None
         self.name = self.display_text = ""
         self.last_render = None
-        self.settings = None
+        self.settings: SettingsWindow | None = None
         self.tray = None
         self.hidden = self.editing = False
         self.closed = False
@@ -214,8 +214,8 @@ class DeskHint(InlineTextEditing):
         self.edit_panel.bind("<Control-MouseWheel>", self.zoom_with_wheel)
         self.size_label = tk.Label(self.edit_tools, bd=0, font=FONT_SMALL)
         self.timer_preview = tk.Label(self.edit_tools, bd=0, padx=0, pady=0, anchor="w")
-        self.timer_preview_photo = None
-        self.timer_preview_key = None
+        self.timer_preview_photo: ImageTk.PhotoImage | None = None
+        self.timer_preview_key: tuple | None = None
 
         self.countdown_panel = self.timer_panel = tk.Frame(self.edit_panel, bd=0)
         self.countdown_editor = CountdownPanel(self)
@@ -789,7 +789,10 @@ class DeskHint(InlineTextEditing):
             # A hotkey can arrive between foreground polls. Snapshot the new
             # target and its text together, then keep it fixed throughout editing.
             self.refresh_foreground()
-        self.refresh_note()
+        if self.widget == "text":
+            # A clock editor reads the timer state directly. Rendering its hidden
+            # desktop face here would put rasterization back on the tray click path.
+            self.refresh_note()
         self.edit_target = self.note_target()
         self.edit_original_position = self.position
         self.edit_position_changed = False

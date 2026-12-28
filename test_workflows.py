@@ -13,7 +13,13 @@ from unittest.mock import patch
 import app
 from book_clock import CLOCK_PALETTES, book_clock
 from color_picker import PRESET_COLORS, ColorPicker
-from hover_gear import HOLD_SECONDS, WM_CAPTURECHANGED, WM_MOUSEMOVE, GearPress
+from hover_gear import (
+    HOLD_SECONDS,
+    WM_CAPTURECHANGED,
+    WM_MOUSEMOVE,
+    GearPress,
+    HoverGear,
+)
 from model import initial_config, load_config, new_text_block, save_config
 from mountain_clock import mountain_clock
 from pomodoro_dial import fader_limit, fader_minutes
@@ -70,7 +76,7 @@ class DesktopFlows(unittest.TestCase):
         self.foreground = stack.enter_context(patch.object(app.win_api, "foreground", return_value=None))
         self.apps = stack.enter_context(patch.object(app.win_api, "running_apps", return_value=[]))
         self.animations = stack.enter_context(patch.object(app.win_api, "animations_enabled", return_value=False))
-        control = stack.enter_context(patch.object(app.win_api, "VisibilityControl")).return_value
+        control = self.control = stack.enter_context(patch.object(app.win_api, "VisibilityControl")).return_value
         control.registered = control.edit_registered = True
         control.check.return_value = (False, False)
         control.take_edit_request.return_value = False
@@ -91,7 +97,7 @@ class DesktopFlows(unittest.TestCase):
         if self.errors:
             raise self.errors[0]
 
-    def start(self, **overrides):
+    def start(self, **overrides) -> app.DeskHint:
         self.closed = False
         save_config(self.path, {**initial_config(), "position": [320, 160], **overrides})
         self.note = app.DeskHint(self.root)
@@ -115,7 +121,7 @@ class DesktopFlows(unittest.TestCase):
         self.root.mainloop()
         self.root.update()
 
-    def hover_gear(self, target):
+    def hover_gear(self, target) -> HoverGear:
         x, y = app.win_api.window_position(target.root)
         target.content.update_gear_at(x + 5, y + 5)
         self.root.update_idletasks()
@@ -228,7 +234,11 @@ class DesktopFlows(unittest.TestCase):
             self.assertEqual(h.content.itemcget("clock", "fill"), ink)
             self.assertEqual(h.config["theme"], "slate")
             frame = h.content.raster.frames[1].frame
-            pixels = {rgba: count for count, rgba in frame.getcolors(frame.width * frame.height)}
+            self.assertEqual(frame.mode, "RGBA")
+            histogram = frame.getcolors(frame.width * frame.height)
+            if histogram is None:
+                self.fail("The histogram should fit one entry per pixel")
+            pixels = {rgba: count for count, rgba in histogram if isinstance(rgba, tuple)}
             self.assertGreater(pixels[(*bytes.fromhex(ink[1:]), 255)], 500)
             self.assertTrue(any(1 < alpha < 254 for _, _, _, alpha in pixels))
         for close in (h.finish_edit, h.save_edit):
@@ -272,7 +282,7 @@ class DesktopFlows(unittest.TestCase):
         with patch("hover_gear.monotonic", return_value=0) as now, \
                 patch.object(app.win_api.user32, "GetAsyncKeyState", return_value=0):
             for target, other in ((h, b), (b, h)):
-                x, y = target.position
+                x, y = require(target.position)
                 original = self.path.read_bytes()
                 other_position = other.position
                 gear = self.hover_gear(target)
@@ -293,7 +303,7 @@ class DesktopFlows(unittest.TestCase):
                 self.assertEqual(other.position, other_position)
                 self.assertEqual(app.win_api.window_position(other.root), other_position)
                 saved = load_config(self.path)
-                self.assertEqual(saved["position"], list(h.position))
+                self.assertEqual(saved["position"], list(require(h.position)))
                 self.assertEqual(saved["text_blocks"]["b"]["position"], list(b.position))
                 self.assertEqual(saved["text_blocks"]["b"]["text_effect"], "wave")
                 self.hover_gear(target)
@@ -307,7 +317,7 @@ class DesktopFlows(unittest.TestCase):
         h = self.start(widget="text", mode="fixed", fallback="拖拽")
         gear = self.hover_gear(h)
         layer = require(gear.layer)
-        x, y = h.position
+        x, y = require(h.position)
         cursor = [gear.winfo_rootx() + 16, gear.winfo_rooty() + 16]
 
         def cursor_pos(raw):
@@ -397,7 +407,7 @@ class DesktopFlows(unittest.TestCase):
             self.assertEqual(gear.origin, grip)
             layer.handle_message(layer.hwnd, WM_LBUTTONUP, 0, center)
             gear.handle_input()
-            self.assertEqual(load_config(self.path)["position"], list(h.position))
+            self.assertEqual(load_config(self.path)["position"], list(require(h.position)))
             self.assertTrue(timer.running)
             self.assertEqual(timer.seconds_left, 3599)
             self.assertFalse(h.editing)
@@ -567,7 +577,7 @@ class DesktopFlows(unittest.TestCase):
         self.foreground.return_value = {"process": "a.exe"}
         h.poll()
         self.foreground.return_value = {"process": "b.exe"}
-        h.hotkey.take_edit_request.return_value = True
+        self.control.take_edit_request.return_value = True
         h.poll_visibility()
         self.assertEqual((h.edit_target, h.editor.get("1.0", "end-1c")), ("b.exe", "乙"))
         self.foreground.return_value = {"process": "a.exe"}
@@ -859,11 +869,11 @@ class DesktopFlows(unittest.TestCase):
             self.assertEqual(picker.get(), "远山")
             self.assertIsNotNone(h.timer_preview_photo)
             self.assertIsNot(h.timer_preview_photo, before)
-            self.assertEqual(h.timer_preview_key[0], "mountain")
+            self.assertEqual(require(h.timer_preview_key)[0], "mountain")
             ui.colors["berry"].event_generate("<Enter>")
-            self.assertEqual(h.timer_preview_key[-1], CLOCK_PALETTES["berry"])
+            self.assertEqual(require(h.timer_preview_key)[-1], CLOCK_PALETTES["berry"])
             ui.colors["berry"].event_generate("<Leave>")
-            self.assertIsNone(h.timer_preview_key[-1])
+            self.assertIsNone(require(h.timer_preview_key)[-1])
             ui.back.invoke()
             self.assertEqual(picker.get(), "书页")
             ui.look.invoke()
@@ -871,7 +881,7 @@ class DesktopFlows(unittest.TestCase):
             ui.colors["lagoon"].invoke()
             h.timer_fields["focus_seconds"].set("1440")
             self.assertEqual(h.timer_preview["text"], "24:00:00")
-            self.assertLessEqual(h.timer_preview_photo.width(), 310)
+            self.assertLessEqual(require(h.timer_preview_photo).width(), 310)
             ui.done.invoke()
             clock.return_value = 72
             h.timer_save.invoke()
@@ -952,7 +962,7 @@ class DesktopFlows(unittest.TestCase):
 
     def test_dragging_pomodoro_panel_never_repositions_desktop_clock(self):
         h = self.start(widget="pomodoro")
-        original = h.position
+        original = require(h.position)
         for action in ("save", "start", "reset", "cancel", "right_click"):
             with self.subTest(action=action):
                 h.begin_edit()
@@ -1013,7 +1023,7 @@ class DesktopFlows(unittest.TestCase):
         self.assertTrue(h.save_position((x, y)))
         h.save_wheel_scale(2)
         self.root.update()
-        self.assertLess(h.position[0], x)
+        self.assertLess(require(h.position)[0], x)
         self.assertEqual(load_config(self.path)["position"], [x, y])
         clock = h.position
         h.begin_edit()
@@ -1164,9 +1174,9 @@ class DesktopFlows(unittest.TestCase):
         for key, inks in CLOCK_PALETTES.items():
             ui.colors[key].event_generate("<Enter>")
             self.assertEqual(ui.color_id.get(), "auto")
-            self.assertEqual(h.timer_preview_key[-1], inks)
+            self.assertEqual(require(h.timer_preview_key)[-1], inks)
             ui.colors[key].event_generate("<Leave>")
-            self.assertIsNone(h.timer_preview_key[-1])
+            self.assertIsNone(require(h.timer_preview_key)[-1])
         ui.colors["lagoon"].invoke()
         ui.done.invoke()
         h.timer_save.invoke()

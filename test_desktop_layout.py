@@ -79,6 +79,7 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn("countdown", views(removed))
 
     def test_reject_invalid_layouts_before_saving(self):
+        bad: object
         for bad in (None, [], {"wrong": {}}, {"text": True}, {"text": {"position": [1, 2.5]}},
                     {"pomodoro": {"widget_scale": True}}, {"countdown": {"opacity": .25}},
                     {"text": {"topmost": 1}}, {"text": {"visible": 0}}):

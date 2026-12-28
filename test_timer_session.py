@@ -101,7 +101,7 @@ class ResumeClocks(unittest.TestCase):
         for field in ("phase", "remaining", "saved_at"):
             for bad in (None, False, True):
                 with self.subTest(field=field, value=bad):
-                    data = {"version": 1, "saved_at": 10, "clocks": {"countdown": state["countdown"].copy()}}
+                    data: dict = {"version": 1, "saved_at": 10, "clocks": {"countdown": state["countdown"].copy()}}
                     fields = data if field == "saved_at" else data["clocks"]["countdown"]
                     if bad is None:
                         fields.pop(field)

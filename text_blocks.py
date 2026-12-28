@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import win_api
 from branding import APP_NAME
+from component_page import ComponentPage
 from inline_editor import InlineTextEditing, MenuHeading, MenuItem
 from model import new_text_block
 from overlay import TEXT_KEY, WIDTH, HintList
@@ -254,7 +255,7 @@ class TextBlocks:
         self.drafts = {}
 
     @property
-    def manager(self):
+    def manager(self) -> ComponentPage | None:
         return self.owner.settings.components if self.owner.settings is not None else None
 
     @property

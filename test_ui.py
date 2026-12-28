@@ -109,7 +109,8 @@ class WidgetTests(unittest.TestCase):
 
                     # The actual native surface receives clicks in the hollow center.
                     hint.content.update_gear_at(root.winfo_rootx() + 5, root.winfo_rooty() + 5)
-                    layer = require(hint.content.gear).layer
+                    gear = require(hint.content.gear)
+                    layer = require(gear.layer)
                     self.assertTrue(layer.visible)
                     center = GEAR_SIZE // 2
                     point = center | (center << 16)

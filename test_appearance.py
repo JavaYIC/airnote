@@ -203,6 +203,8 @@ class AppearanceTests(unittest.TestCase):
         refs = []
         for _ in range(6):
             window = self.hint.settings
+            if window is None:
+                self.fail("Settings did not open")
             refs.append(weakref.ref(window))
             name_var = window.name_var
             self.assertTrue(name_var.trace_info())

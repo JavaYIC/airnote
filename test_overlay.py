@@ -77,7 +77,8 @@ class OverlayLayoutTests(unittest.TestCase):
             value = "首行\n\n" + ("中文📝ABC🙂\t一二三  longword_" * 32) + "\n\n结束"
             card.render(value, plain=True)
             pages = card.comic_pages
-            self.assertIsNotNone(pages)
+            if pages is None:
+                self.fail("Expected a paged comic layout")
             joined = "".join(page.text for page in pages.pages)
             self.assertEqual(joined.replace("\n", ""), value.replace("\n", ""))
             item = draw_comic_text(card, 4, 2, text=value, font=card.font, width=WIDTH - 8)

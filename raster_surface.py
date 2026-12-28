@@ -88,7 +88,7 @@ class RasterLayer:
         self.instance = win_api.kernel32.GetModuleHandleW(None)
         self.callback = win_api.WNDPROC(self.handle_message)
         self.registered = False
-        self.hwnd = None
+        self.hwnd: int | None = None
         self.visible = False
         self.pending: deque[tuple[str, dict[str, int]]] = deque()
         root = canvas.nametowidget(".")
