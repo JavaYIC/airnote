@@ -13,15 +13,15 @@ from PIL import ImageTk
 import win_api
 from book_clock import clock_palette
 from branding import APP_NAME, ICON_FILE
+from desktop_layout import WIDGET_NAMES
+from desktop_view import PHASE_NAMES, TIMER_WIDTH, maintain_clock, refresh_view
 from inline_editor import POPUP_WIDTH, InlineTextEditing, MenuHeading, MenuItem
 from model import (
     MAX_SCALE,
     MIN_SCALE,
-    WIDGET_KINDS,
     ConfigConflict,
     profile_key,
     read_config,
-    resolve,
     save_config,
 )
 from overlay import GAP, TEXT_KEY, WIDTH, HintList, clock_renderer
@@ -63,10 +63,7 @@ from wheel_zoom import WheelZoom
 CONFIG_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "DeskHint" / "config.json"
 ICON = Path(__file__).resolve().parent / "assets" / ICON_FILE
 EDITOR_CHROME = 116
-TIMER_WIDTH = 248
 TRAY_POLL_MS = 25
-WIDGET_NAMES = dict(zip(WIDGET_KINDS, ("倒计时", "自定义文字", "番茄钟")))
-PHASE_NAMES = {"countdown": "倒计时", "focus": "专注", "short_break": "短休", "long_break": "长休"}
 
 
 class DeskHint(InlineTextEditing):
@@ -605,17 +602,8 @@ class DeskHint(InlineTextEditing):
         self.update_timers()
         if not self.hidden:
             now = monotonic()
-            if (self.widget in self.timers and self.topmost and not self.editing and self.menu is None
-                    and not self.content.dragging_gear and self.content.winfo_ismapped()):
-                surface = self.content.raster
-                layer = surface.layer.hwnd if surface.layer.visible else None
-                win_api.ensure_timer_topmost(self.root, layer, surface.hit_width)
-            if (self.widget == "countdown" and not self.editing and now >= self.next_background_check
-                    and self.content.winfo_ismapped()):
-                self.next_background_check = now + 1
-                canvas = self.content
-                canvas.light_backdrop = light_background(canvas.winfo_rootx(), canvas.winfo_rooty(),
-                                                         canvas.raster.hit_width, canvas.light_backdrop)
+            if not self.editing:
+                maintain_clock(self, self, now, light_background)
             if now >= self.next_motion_check:
                 self.next_motion_check = now + 2
                 reduced = not win_api.animations_enabled()
@@ -651,59 +639,10 @@ class DeskHint(InlineTextEditing):
     def refresh_note(self, *, force=False, resize=True):
         if self.editing and not force:
             return
-        rendered: tuple
-        timer = self.timers.get(self.widget)
-        fixed = self.mode == "fixed"
-        if timer is not None:
-            name = PHASE_NAMES[timer.phase]
-            style = self.pomodoro_style if self.widget == "pomodoro" else "classic"
-            paused = timer.started and not timer.running
-            remaining = timer.seconds_left
-            text = format_time(remaining)
-            hint = "点击暂停" if timer.running else "点击开始"
-            if self.widget == "pomodoro":
-                if timer.phase == "short_break" and not timer.long_break_enabled:
-                    name = "休息"
-                if paused:
-                    hint = "点击继续"
-                if timer.started or timer.completed_focus:
-                    number = timer.completed_focus + int(timer.phase == "focus")
-                    hint = f"第 {number} 轮 · {hint}"
-                else:
-                    hint = "点击开始 · 齿轮设置"
-                if style == "mountain":
-                    hint = f"{name} · {hint}"
-                name = "番茄钟 · " + name
-                if self.alarms.active:
-                    hint = "点击停止铃声"
-            elif remaining == 0:
-                hint = "已结束 · 点击重新开始"
-            elif paused:
-                hint = "已暂停 · 点击继续"
-            inks = clock_palette(self.pomodoro_color) if self.widget == "pomodoro" else None
-            rendered = (self.widget, name, text, hint, style, paused, inks, self.content.light_backdrop)
-        else:
-            current = self.current or {}
-            name, text, bound = (("桌面便签", self.config["fallback"], False) if fixed else
-                                 resolve(self.config, current.get("process", ""), current.get("path", "")))
-            rendered = (self.widget, self.mode, name, text, bound)
-        first_render = self.last_render is None
-        if not force and rendered == self.last_render:
+        if not refresh_view(self, self, force=force, resize=resize):
             return
-        self.name, self.display_text = name, text
-        scope = name if timer is not None or not fixed else "拖动标题移动"
+        scope = self.name if self.widget in self.timers or self.mode != "fixed" else "拖动标题移动"
         self.scope.configure(text=scope[:12] + "…" if len(scope) > 12 else scope)
-        previous_width = self.content.fitted_width
-        self.content.set_view(self.width, self.max_content)
-        if timer is not None:
-            height = self.content.render_timer(name, text, hint, style, paused, inks, timer.phase)
-        else:
-            height = self.content.render(text, plain=fixed)
-        if first_render or force or height != self.content_height or self.content.fitted_width != previous_width:
-            self.content_height = height
-            if resize:
-                self.resize_overlay()
-        self.last_render = rendered
         if self.notice_timer is None and not self.editing:
             self.default_status()
 
