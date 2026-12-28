@@ -252,9 +252,9 @@ class TechText:
     def _selection_frame(self, glyph, elapsed, dt):
         scale = MARK_SCALE
         padding = max(1, self.size * .037)
-        l, t, r, b = glyph.ink
-        target = (glyph.x + l - padding, glyph.y + t - padding,
-                  glyph.x + r + padding, glyph.y + b + padding)
+        ink_left, ink_top, ink_right, ink_bottom = glyph.ink
+        target = (glyph.x + ink_left - padding, glyph.y + ink_top - padding,
+                  glyph.x + ink_right + padding, glyph.y + ink_bottom + padding)
         if self.box is None:
             self.box = target
         else:
@@ -266,7 +266,7 @@ class TechText:
         height = round(bottom) - py + 4
         label = ""
         if self.size >= 30:
-            label = f"{glyph.text} {r - l}x{b - t}"
+            label = f"{glyph.text} {ink_right - ink_left}x{ink_bottom - ink_top}"
             caption = _caption_font(max(9, round(self.size * .09 * scale)))
             width = max(width, round(caption.getlength(label) / scale) + 5)
         image = Image.new("RGBA", (width * scale, height * scale))
