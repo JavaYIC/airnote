@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 from PIL import Image
 
+import win_api
 from comic_text import draw_comic_text
 from overlay import WIDTH, HintList
+from preview_ui import window_image
 from raster_surface import RasterFrame, RasterSurface
 from themes import THEMES, get_theme
 
@@ -21,6 +23,34 @@ class OverlayLayoutTests(unittest.TestCase):
 
     def tearDown(self):
         self.root.destroy()
+
+    def test_native_preview_preserves_child_color_row_order_and_transparency(self):
+        self.card.pack_forget()
+        self.root.overrideredirect(True)
+        self.root.geometry("120x80+20+40")
+        self.root.configure(background="#123456")
+        tk.Frame(self.root, background="#b146cc").place(x=10, y=10, width=30, height=20)
+        self.root.deiconify()
+        self.root.update()
+        opaque = window_image(self.root)
+        self.assertEqual(opaque.getpixel((22, 18)), (177, 70, 204))
+        self.assertEqual(opaque.getpixel((22, 62)), (18, 52, 86))
+        self.root.attributes("-transparentcolor", "#123456")
+        self.root.update()
+        transparent = window_image(self.root)
+        self.assertEqual(transparent.getpixel((22, 18)), (177, 70, 204, 255))
+        self.assertEqual(transparent.getpixel((22, 62))[3], 0)
+
+    def test_failed_bitmap_selection_frees_drawing_objects_and_allows_tk_fallback(self):
+        gdi = win_api.gdi32
+        with patch.object(gdi, "SelectObject", return_value=0), \
+                patch.object(gdi, "DeleteObject", wraps=gdi.DeleteObject) as delete_bitmap, \
+                patch.object(gdi, "DeleteDC", wraps=gdi.DeleteDC) as delete_dc, \
+                patch.object(win_api.user32, "UpdateLayeredWindow") as paint:
+            self.assertFalse(win_api.paint_layered(None, 0, 0, 1, bytes(4)))
+            paint.assert_not_called()
+            delete_bitmap.assert_called_once()
+            delete_dc.assert_called_once()
 
     def test_raster_maps_first_frame_and_recovers_without_resizing(self):
         canvas = tk.Canvas(self.root, width=72, height=36)

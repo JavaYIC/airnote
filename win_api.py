@@ -4,6 +4,7 @@ import os
 import queue
 import struct
 import threading
+from contextlib import contextmanager
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -384,32 +385,48 @@ def ensure_timer_topmost(widget, layer, hit_width):
     make_overlay(widget, activate=False, topmost=True)
 
 
+@contextmanager
+def dib_surface(width, height):
+    """Temporarily select a top-down, 32-bit bitmap into a memory DC."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Invalid drawing surface dimensions")
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+    bits = ctypes.c_void_p()
+    dc = gdi32.CreateCompatibleDC(None)
+    if not dc:
+        raise OSError("Could not create a drawing context")
+    bitmap = previous_bitmap = None
+    try:
+        bitmap = gdi32.CreateDIBSection(dc, header, 0, ctypes.byref(bits), None, 0)
+        if not bitmap or not bits.value:
+            raise OSError("Could not create a drawing surface")
+        previous_bitmap = gdi32.SelectObject(dc, bitmap)
+        if not previous_bitmap:
+            raise OSError("Could not select the drawing surface")
+        yield dc, bits
+    finally:
+        if previous_bitmap:
+            gdi32.SelectObject(dc, previous_bitmap)
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(dc)
+
+
 def paint_layered(hwnd, x, y, size, pixels):
     """Position a small overlay and paint a premultiplied BGRA surface."""
     width, height = (size, size) if isinstance(size, int) else size
     if width <= 0 or height <= 0 or len(pixels) != width * height * 4:
         return False
-    dc = gdi32.CreateCompatibleDC(None)
-    if not dc:
-        return False
-    # A top-down 32-bit DIB uses the same row order as the supplied pixels.
-    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
-    bits = ctypes.c_void_p()
-    bitmap = gdi32.CreateDIBSection(dc, header, 0, ctypes.byref(bits), None, 0)
-    if not bitmap:
-        gdi32.DeleteDC(dc)
-        return False
-    previous_bitmap = gdi32.SelectObject(dc, bitmap)
     try:
-        ctypes.memmove(bits, pixels, len(pixels))
-        return bool(user32.UpdateLayeredWindow(
-            hwnd, None, ctypes.byref(wintypes.POINT(x, y)), ctypes.byref(wintypes.SIZE(width, height)),
-            dc, ctypes.byref(wintypes.POINT()), 0, b"\x00\x00\xff\x01", 2,
-        ))
-    finally:
-        gdi32.SelectObject(dc, previous_bitmap)
-        gdi32.DeleteObject(bitmap)
-        gdi32.DeleteDC(dc)
+        with dib_surface(width, height) as (dc, bits):
+            ctypes.memmove(bits, pixels, len(pixels))
+            return bool(user32.UpdateLayeredWindow(
+                hwnd, None, ctypes.byref(wintypes.POINT(x, y)), ctypes.byref(wintypes.SIZE(width, height)),
+                dc, ctypes.byref(wintypes.POINT()), 0, b"\x00\x00\xff\x01", 2,
+            ))
+    except OSError:
+        # RasterSurface can display the same frame through Tk when GDI is unavailable.
+        return False
 
 
 def animations_enabled():

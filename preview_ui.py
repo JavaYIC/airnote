@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+import win_api
 from model import initial_config, save_config
 from themes import THEMES
 
@@ -32,38 +33,27 @@ NOTES = {
 }
 
 
-def capture_window(widget, path):
+def window_image(widget):
     """Capture the mapped HWND even when the caller cannot read the desktop."""
-    import win32gui
-    import win32ui
     from PIL import Image, ImageChops
 
-    child = widget.winfo_id()
-    get_ancestor = ctypes.windll.user32.GetAncestor
-    get_ancestor.argtypes = [wintypes.HWND, wintypes.UINT]
-    get_ancestor.restype = wintypes.HWND
-    hwnd = get_ancestor(child, 2) or child
-    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    width, height = right - left, bottom - top
+    hwnd = win_api._window_handle(widget)
+    rect = wintypes.RECT()
+    if not win_api.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        raise OSError("Windows 未能读取窗口范围")
+    left, top = rect.left, rect.top
+    width, height = rect.right - left, rect.bottom - top
     color_key = str(widget.attributes("-transparentcolor"))
-    window_handle = win32gui.GetWindowDC(hwnd)
-    window_dc = win32ui.CreateDCFromHandle(window_handle)
-    capture_dc = window_dc.CreateCompatibleDC()
-    bitmap = win32ui.CreateBitmap()
-    bitmap.CreateCompatibleBitmap(window_dc, width, height)
-    capture_dc.SelectObject(bitmap)
-    try:
-        print_window = ctypes.windll.user32.PrintWindow
+    with win_api.dib_surface(width, height) as (dc, bits):
+        print_window = win_api.user32.PrintWindow
         print_window.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
         print_window.restype = wintypes.BOOL
-        # Capture an uncomposited color-keyed overlay, or a full framed window.
-        if not print_window(hwnd, capture_dc.GetSafeHdc(), 0 if color_key else 2):
+        # Ask Tk to paint the frame and its children. PW_RENDERFULLCONTENT
+        # can return success with a black client area on a private desktop.
+        if not print_window(hwnd, dc, 0) or not win_api.gdi32.GdiFlush():
             raise OSError("Windows 未能捕获窗口")
-        screenshot = Image.frombytes("RGB", (width, height), bitmap.GetBitmapBits(True), "raw", "BGRX", 0, 1)
-    finally:
-        capture_dc.DeleteDC()
-        win32gui.DeleteObject(bitmap.GetHandle())
-        win32gui.ReleaseDC(hwnd, window_handle)
+        pixels = ctypes.string_at(bits, width * height * 4)
+        screenshot = Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX", 0, 1)
 
     if color_key:
         rgb = tuple(value // 257 for value in widget.winfo_rgb(color_key))
@@ -91,6 +81,11 @@ def capture_window(widget, path):
                         min(width, end.x - left), min(height, end.y - top))
                 if crop[0] < crop[2] and crop[1] < crop[3]:
                     screenshot = screenshot.crop(crop)
+    return screenshot
+
+
+def capture_window(widget, path):
+    screenshot = window_image(widget)
     path.parent.mkdir(parents=True, exist_ok=True)
     screenshot.save(path)
 
@@ -102,6 +97,7 @@ def main():
     pages = parser.add_mutually_exclusive_group()
     pages.add_argument("--settings", action="store_true", help="Open the appearance page.")
     pages.add_argument("--bindings", action="store_true", help="Open the application binding page.")
+    pages.add_argument("--components", action="store_true", help="Open the desktop component manager.")
     pages.add_argument("--edit", action="store_true", help="Enter the floating window's inline editor.")
     pages.add_argument("--menu", action="store_true", help="Open the floating window's action menu.")
     parser.add_argument("--position", nargs=2, type=int, metavar=("X", "Y"), help="Place the overlay on a particular display.")
@@ -133,12 +129,14 @@ def main():
             hint.show_overlay()
             root.update()
             target: tk.Tk | tk.Toplevel = root
-            if options.settings or options.bindings:
+            if options.settings or options.bindings or options.components:
                 hint.open_settings()
                 assert hint.settings is not None
                 target = hint.settings
                 if options.settings:
                     hint.settings.notebook.select(hint.settings.appearance_page)
+                elif options.components:
+                    hint.settings.show_components()
                 target.lift(root)
                 target.focus_force()
             elif options.edit:
@@ -155,7 +153,7 @@ def main():
             root.update()
             root.after(350, root.quit)
             root.mainloop()
-            if options.settings or options.bindings:
+            if options.settings or options.bindings or options.components:
                 target.lift(root)
                 target.focus_force()
             root.update()
