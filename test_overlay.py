@@ -3,6 +3,7 @@ import tkinter as tk
 import unittest
 from itertools import pairwise
 
+from comic_text import draw_comic_text
 from overlay import WIDTH, HintList
 from themes import THEMES, get_theme
 
@@ -67,6 +68,52 @@ class OverlayLayoutTests(unittest.TestCase):
         reference = self.card.create_text(16, 14, text=content, anchor="nw", font=self.card.font,
                                           width=WIDTH - 32)
         self.assertEqual(measured[-1][3], self.card.bbox(reference)[3])
+
+    def test_comic_pages_match_native_wrap_and_keep_all_characters(self):
+        card = HintList(self.root, transparent=True)
+        card.set_text_effect("comic")
+        for scale in (.7, 1., 2.):
+            card.set_scale(scale, reflow=False)
+            value = "首行\n\n" + ("中文📝ABC🙂\t一二三  longword_" * 32) + "\n\n结束"
+            card.render(value, plain=True)
+            pages = card.comic_pages
+            self.assertIsNotNone(pages)
+            joined = "".join(page.text for page in pages.pages)
+            self.assertEqual(joined.replace("\n", ""), value.replace("\n", ""))
+            item = draw_comic_text(card, 4, 2, text=value, font=card.font, width=WIDTH - 8)
+            _, _, right, bottom = card.bbox(item)
+            self.assertEqual((pages.right, card.content_height), (right, bottom + 4))
+            self.assertEqual(card.text, value)
+
+    def test_long_comic_scroll_paints_nearby_rows_and_releases_previous_pages(self):
+        card = HintList(self.root, transparent=True)
+        card.pack()
+        self.root.deiconify()
+        card.set_text_effect("comic")
+        card.set_text_color("#ab34cd")
+        value = "\n".join(f"键{i} | 内容{i}" for i in range(400))
+        for plain in (True, False):
+            card.render(value, plain=plain)
+            self.root.update()
+            geometry = card.fitted_width, card.content_height
+            self.assertGreater(card.content_height, card.max_height)
+            for fraction, expected, offscreen in ((0, "内容0", "内容399"), (1, "内容399", "内容0"),
+                                                  (0, "内容0", "内容399")):
+                card.yview_moveto(fraction)
+                self.root.update()
+                painted = card.find_withtag("comic_text")
+                text = "\n".join(card.itemcget(i, "text") for i in painted
+                                 if card.itemcget(i, "fill") == "#ab34cd")
+                self.assertIn(expected, text)
+                self.assertNotIn(offscreen, text)
+                self.assertLess(len(painted), 900)
+                self.assertEqual((card.fitted_width, card.content_height), geometry)
+        card.render("短文", plain=True)
+        self.root.update()
+        self.assertIsNone(card.comic_pages)
+        self.assertEqual({card.itemcget(i, "text") for i in card.find_withtag("comic_text")}, {"短文"})
+        card.set_text_effect("plain")
+        self.assertFalse(card.find_withtag("comic_text"))
 
 
 if __name__ == "__main__":

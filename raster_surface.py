@@ -221,7 +221,6 @@ class RasterSurface:
         canvas.bind("<Configure>", self._viewport_changed, add="+")
         canvas.bind("<Unmap>", lambda _event: self.hide(), add="+")
         canvas.bind("<Destroy>", self._destroy, add="+")
-        canvas.configure(yscrollcommand=self._viewport_changed)
 
     def present(self, frames=None, *, hit_width=0):
         if frames is not None:

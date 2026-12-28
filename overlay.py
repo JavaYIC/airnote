@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 from ascii_text import AsciiText
 from book_clock import book_clock
-from comic_text import draw_comic_text
+from comic_text import ComicPages, draw_comic_text
 from glitch_text import GlitchText
 from hover_gear import GEAR_ICON_INSET, GEAR_SIZE, HoverGear
 from mountain_clock import mountain_clock
@@ -104,7 +104,9 @@ class HintList(tk.Canvas):
         self.text_effect = "plain"
         self.text_color = None
         self.jelly = JellyText(self)
+        self.comic_pages = None
         self.raster = RasterSurface(self)
+        self.configure(yscrollcommand=self._viewport_changed)
         self.effect_renderers: dict[str, Effect] = {"wave": WaveText(self), "jelly": self.jelly,
                                                     "ascii": AsciiText(self), "tech": TechText(self),
                                                     "glitch": GlitchText(self)}
@@ -120,6 +122,9 @@ class HintList(tk.Canvas):
         self.update_gear_at(None, None)
 
     def resume_effect(self):
+        if self.comic_pages is not None:
+            self.comic_pages.paint(self.max_height)
+            return
         if self.timer_content is not None:
             self.raster.present()
             return
@@ -128,9 +133,17 @@ class HintList(tk.Canvas):
             renderer.resume()
 
     def clear_effects(self):
+        self.comic_pages = None
         for renderer in self.effect_renderers.values():
             renderer.clear()
         self.raster.clear()
+
+    def _viewport_changed(self, *_args):
+        if self.comic_pages is not None:
+            if self.winfo_ismapped():
+                self.comic_pages.paint(self.winfo_height())
+        else:
+            self.raster.present()
 
     def _scroll(self, event):
         if event.delta:
@@ -264,6 +277,8 @@ class HintList(tk.Canvas):
         if renderer:
             return renderer.draw(text, x, y, width, font, self.theme, color=color)
         if effect == "comic":
+            if self.comic_pages is not None:
+                return self.comic_pages.layout(x, y, text, width, color)
             item = draw_comic_text(self, x, y, text=text, font=font, width=width, color=color)
             return self.bbox(item)[3]
         tags = (role, "note_ink") if role in ("body", "key") else (role,)
@@ -296,6 +311,8 @@ class HintList(tk.Canvas):
         min_height = 1 if self.transparent else 102
         left, right = padding, self.content_right(padding)
         effect = self.text_effect if self.transparent and has_text else "plain"
+        if effect == "comic" and (text.count("\n") >= ComicPages.ROWS or len(text) > 160):
+            self.comic_pages = ComicPages(self, self.font)
         if effect in self.effect_renderers and not supports_glyph_effect(text):
             effect = "plain"
         if plain:
@@ -445,6 +462,9 @@ class HintList(tk.Canvas):
         return height
 
     def fit(self, total, *, ink_width=None):
+        if self.comic_pages is not None:
+            self.comic_pages.finish()
+            ink_width = self.comic_pages.right
         if self.gear is not None:
             total = max(total, GEAR_SIZE + 2 * GEAR_MARGIN)
         self.content_height = total
