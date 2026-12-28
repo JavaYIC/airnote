@@ -10,6 +10,70 @@ import ringtone
 
 
 class LocalAlarm(unittest.TestCase):
+    def test_busy_decoder_keeps_only_latest_request_and_drops_stale_failure(self):
+        entered, release = threading.Event(), threading.Event()
+        player = ringtone.RingtonePlayer()
+        played = []
+
+        def decode(path, cancel, preview):
+            played.append((path, preview))
+            if path == "first":
+                entered.set()
+                release.wait(3)
+                raise OSError("old request")
+
+        with patch("ringtone._play", side_effect=decode):
+            try:
+                player.play("first", preview=True)
+                self.assertTrue(entered.wait(2))
+                worker = player._worker
+                self.assertIsNotNone(worker)
+                for i in range(25):
+                    player.play(str(i))
+                    self.assertIs(player._worker, worker)
+                self.assertTrue(player.active)
+                self.assertIsNone(player.poll())
+                release.set()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(played, [("first", True), ("24", False)])
+                self.assertEqual(player.poll(), (False, False))
+                self.assertIsNone(player.poll())
+            finally:
+                release.set()
+                player.close()
+
+    def test_stop_cancels_an_undelivered_request_and_close_joins_the_decoder(self):
+        player = ringtone.RingtonePlayer()
+        entered, release = threading.Event(), threading.Event()
+
+        def decode(path, cancel, preview):
+            entered.set()
+            release.wait(3)
+
+        with patch("ringtone._play", side_effect=decode) as play:
+            try:
+                player.play("first")
+                self.assertTrue(entered.wait(2))
+                worker = player._worker
+                player.play("second")
+                player.stop()
+                self.assertFalse(player.active)
+                self.assertIsNone(player.poll())
+            finally:
+                release.set()
+                player.close()
+            self.assertFalse(worker.is_alive())
+            play.assert_called_once()
+
+    def test_thread_start_failure_is_reported_once_for_the_active_request(self):
+        player = ringtone.RingtonePlayer()
+        with patch("threading.Thread.start", side_effect=RuntimeError("no thread available")):
+            player.play("sound")
+        self.assertEqual(player.poll(), (False, True))
+        self.assertIsNone(player.poll())
+        self.assertFalse(player.active)
+
     def test_aligned_system_chimes_are_independent_and_can_be_silenced(self):
         clock, chime = Mock(return_value=0), Mock()
         alarms = ringtone.AlarmManager(ringtone.RingtonePlayer(), chime, clock=clock)

@@ -95,54 +95,76 @@ def _play_mci(path, cancel, preview):
 
 
 class RingtonePlayer:
+    """Run at most one decoder with one replaceable request waiting for it."""
+
     def __init__(self):
         self._lock = threading.Lock()
         self._cancel: threading.Event | None = None
         self._worker: threading.Thread | None = None
+        self._pending: tuple[str, threading.Event, bool, threading.Event] | None = None
         self._failed = threading.Event()
         self.preview = False
 
     @property
     def active(self):
-        return self._worker is not None
+        return self._cancel is not None
 
     def play(self, path, *, preview=False):
-        self.stop()
-        cancel = self._cancel = threading.Event()
-        failed = self._failed = threading.Event()
-        self.preview = preview
+        with self._lock:
+            self._stop_locked()
+            self._cancel = threading.Event()
+            self._failed = threading.Event()
+            self.preview = preview
+            self._pending = (path, self._cancel, preview, self._failed)
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._run, name="NotePop MP3", daemon=True)
+                try:
+                    self._worker.start()
+                except RuntimeError:
+                    self._worker = self._pending = None
+                    self._failed.set()
 
-        def run():
+    def _run(self):
+        while True:
             with self._lock:
-                if not cancel.is_set():
-                    try:
-                        _play(path, cancel, preview)
-                    except (OSError, ValueError):
-                        failed.set()
+                if self._pending is None:
+                    self._worker = None
+                    return
+                path, cancel, preview, failed = self._pending
+                self._pending = None
+            # Device open/close may block. Never hold the UI-facing lock here.
+            if not cancel.is_set():
+                try:
+                    _play(path, cancel, preview)
+                except (OSError, ValueError):
+                    failed.set()
 
-        self._worker = threading.Thread(target=run, name="NotePop MP3", daemon=True)
-        self._worker.start()
-
-    def stop(self):
+    def _stop_locked(self):
         if self._cancel:
             self._cancel.set()
-        self._cancel = self._worker = None
+        self._cancel = self._pending = None
         self.preview = False
+
+    def stop(self):
+        with self._lock:
+            self._stop_locked()
 
     def close(self):
         # Let the worker release its MCI device and temporary file on normal exit.
-        worker = self._worker
-        self.stop()
+        with self._lock:
+            self._stop_locked()
+            worker = self._worker
         if worker is not None:
             worker.join(timeout=.5)
 
     def poll(self):
         """Return (was_preview, failed) once when the current request finishes."""
-        if self._worker is None or self._worker.is_alive():
-            return None
-        result = self.preview, self._failed.is_set()
-        self.stop()
-        return result
+        with self._lock:
+            if not self.active or self._worker is not None:
+                return None
+            result = self.preview, self._failed.is_set()
+            self._stop_locked()
+            return result
 
 
 class AlarmManager:
