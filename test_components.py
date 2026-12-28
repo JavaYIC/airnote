@@ -12,7 +12,7 @@ from countdown_panel import COLORS, STYLES
 from desktop_layout import Builtin, views
 from hover_gear import HOLD_SECONDS, WM_MOUSEMOVE
 from model import ConfigError, load_config, new_text_block, validate
-from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP
+from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL
 from test_ui import descendants
 
 
@@ -88,6 +88,27 @@ class ComponentWindows(unittest.TestCase):
         self.assertEqual(h.desktop.windows["pomodoro"].position, (x + 34, y))
         self.assertEqual(h.display_text, "日常提醒")
         self.assertEqual(views(load_config(self.flow.path))["pomodoro"]["position"], [x + 34, y])
+
+    def test_timer_hint_relayout_keeps_input_until_the_next_frame(self):
+        h = self.start(widget="countdown")
+        layer = h.content.raster.layer
+        x, y = win_api.window_position(h.root)
+        location = (x + 8) | ((y + 8) << 16)
+        for index in range(5):
+            if index == 2:
+                h.activate_timer("countdown")
+                self.assertTrue(layer.visible)
+                self.assertEqual(len(layer.pending), 2)
+            layer.handle_message(layer.hwnd, WM_MOUSEWHEEL, 8 | (120 << 16), location)
+        layer.dispatch_events()
+        self.root.update()
+        self.assertEqual(h.widget_scale, 1.25)
+        self.assertTrue(h.flush_zoom())
+        self.assertEqual(load_config(self.flow.path)["widget_scale"], 1.25)
+        self.assertTrue(layer.visible)
+        h.toggle_hidden()
+        self.assertFalse(layer.visible)
+        self.assertFalse(layer.pending)
 
     def test_independent_scale_pin_opacity_and_saved_text_after_promotion(self):
         h = self.start(text_blocks={"countdown": new_text_block("另一个")})
@@ -207,6 +228,8 @@ class ComponentWindows(unittest.TestCase):
         self.assertNotIn("countdown", h.desktop.windows)
         choose(m.add_button, "显示倒计时")
         self.assertIn("countdown", h.desktop.windows)
+        choose(m.size_button, "75%")
+        self.assertEqual(h.desktop.windows["countdown"].widget_scale, .75)
         for key in ("text", Builtin("text"), Builtin("countdown")):
             m.select(key)
             choose(m.size_button, "150%")
@@ -260,6 +283,30 @@ class ComponentWindows(unittest.TestCase):
         self.assertEqual(h.display_text, "草稿内容")
         self.assertEqual(h.desktop.windows["pomodoro"].display_text, "47:00")
         self.assertEqual(load_config(self.flow.path)["timers"]["focus_seconds"], 47 * 60)
+
+    def test_manager_ctrl_n_is_scoped_and_esc_discards_only_the_new_draft(self):
+        h = self.start()
+        h.blocks.open_manager()
+        self.root.update()
+        window = h.settings
+        window.notebook.select(window.bindings_page)
+        self.root.update()
+        window.editor.focus_force()
+        window.editor.event_generate("<Control-n>")
+        self.root.update()
+        self.assertFalse(h.blocks.drafts)
+        window.show_components()
+        self.root.update()
+        window.components.listing.event_generate("<Control-n>")
+        self.root.update()
+        self.assertIsNone(h.settings)
+        self.assertEqual(len(h.blocks.drafts), 1)
+        block = next(iter(h.blocks.windows.values()))
+        self.assertTrue(block.editing)
+        block.editor.event_generate("<Escape>")
+        self.root.update()
+        self.assertFalse(h.blocks.records)
+        self.assertEqual(h.display_text, "日常提醒")
 
     def test_edit_hidden_from_manager_preserves_visibility_and_pause_runs_off_screen(self):
         h = self.start(widget="countdown")

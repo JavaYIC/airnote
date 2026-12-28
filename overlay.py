@@ -405,6 +405,15 @@ class HintList(tk.Canvas):
             self.itemconfigure(tag, state="hidden")
         self.raster.present(frames, hit_width=self.fitted_width - self.right_padding(4))
 
+    def _reset_timer_layout(self):
+        # Keep the live timer input surface through a change of hint, size or
+        # backdrop. Hiding it drops queued native clicks and wheel deltas. The
+        # next present replaces its pixels in place, without a blank frame.
+        if not self.raster.hit_width or not self.raster.layer.visible:
+            self.clear_effects()
+        self.delete("all")
+        self.timer_boxes = {}
+
     def render_timer(self, label, clock, hint="", style="classic", paused=False, palette=None, phase=None):
         """Render a stable, transparent timer with a separate tabular clock."""
         self.timer_content = (label, clock, hint, style, paused, palette, phase)
@@ -422,7 +431,9 @@ class HintList(tk.Canvas):
                 frame = render(clock, phase, dark=self.theme["mode"] == "dark",
                                scale=self.text_scale, paused=paused, palette=palette)
             except OSError:
-                pass  # If the Windows glyph surface is unavailable, keep the classic clock usable.
+                # The native glyph surface failed. Remove its previous pixels
+                # and leave Tk's own text and pointer bindings in charge.
+                self.raster.clear()
             else:
                 return self._render_face(frame, hint, palette, phase, style)
         layout = (label, hint, len(clock), self.text_scale, self.layout_width, self.max_height, palette, phase,
@@ -433,9 +444,7 @@ class HintList(tk.Canvas):
                 self._present_timer()
             return min(self.content_height, self.max_height)
         self.timer_layout = layout
-        self.clear_effects()
-        self.delete("all")
-        self.timer_boxes = {}
+        self._reset_timer_layout()
         padding = 4 if self.transparent else 16
         available = self.content_right(padding) - padding
         y = 2 if self.transparent else 14
@@ -476,9 +485,7 @@ class HintList(tk.Canvas):
             return min(self.content_height, self.max_height)
 
         self.timer_layout = layout
-        self.clear_effects()
-        self.delete("all")
-        self.timer_boxes = {}
+        self._reset_timer_layout()
         # Measure once before hiding the hover hint so the clock never moves on hover.
         size = max(10, min(16, round(11 * self.text_scale)))
         item = self.create_text(4, frame.height + 1, text=hint, anchor="nw", font=(FONT_BODY[0], -size),

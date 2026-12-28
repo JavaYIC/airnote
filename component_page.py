@@ -5,13 +5,14 @@ from tkinter import ttk
 
 from desktop_layout import WIDGET_NAMES, Builtin, views
 from inline_editor import MenuItem
+from model import MAX_SCALE, MIN_SCALE
 from settings_controls import _ellipsize, sync_scrollbar
 from themes import FONT_BODY, FONT_SMALL, SPACE, TEXT_EFFECT_NAMES
 from tray_icons import menu_icon
 
 XS, SM, MD, LG, EDGE = SPACE
 ICONS = {"text": "note", "countdown": "hourglass", "pomodoro": "timer"}
-SIZES = (.7, .85, 1., 1.25, 1.5, 1.75, 2.)
+SIZES = (MIN_SCALE, .85, 1., 1.25, 1.5, 1.75, MAX_SCALE)
 OPACITIES = (.55, .65, .75, .85, .95, 1.)
 
 
@@ -31,6 +32,12 @@ class ComponentPage:
         self.build_list()
         self.build_actions()
         self.apply_theme()
+        window.bind("<Control-n>", self.new_block, add="+")
+
+    def new_block(self, _event):
+        if self.page.winfo_ismapped():
+            self.blocks.add()
+            return "break"
 
     def build_toolbar(self):
         bar = self.window.make_frame(self.page)
