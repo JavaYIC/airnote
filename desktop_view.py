@@ -32,7 +32,8 @@ def clock_face(app, kind):
             hint = "已结束 · 点击重新开始"
         elif paused:
             hint = "已暂停 · 点击继续"
-        return ClockFace(name, text, hint, "classic", paused, None, timer.phase)
+        style = "compact" if app.config.get("countdown_style") == "compact" else "classic"
+        return ClockFace(name, text, hint, style, paused, clock_palette(app.config.get("countdown_color")), timer.phase)
 
     if timer.phase == "short_break" and not timer.long_break_enabled:
         name = "休息"
@@ -88,7 +89,8 @@ def maintain_clock(app, view, now, sample_background):
     if view.topmost and app.menu is None and not canvas.dragging_gear:
         layer = surface.layer.hwnd if surface.layer.visible else None
         win_api.ensure_timer_topmost(view.root, layer, surface.hit_width)
-    if view.widget == "countdown" and now >= view.next_background_check:
+    if (view.widget == "countdown" and now >= view.next_background_check
+            and not clock_palette(app.config.get("countdown_color"))):
         view.next_background_check = now + 1
         canvas.light_backdrop = sample_background(canvas.winfo_rootx(), canvas.winfo_rooty(),
                                                  surface.hit_width, canvas.light_backdrop)

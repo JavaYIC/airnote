@@ -13,6 +13,7 @@ from PIL import ImageTk
 import win_api
 from book_clock import clock_palette
 from branding import APP_NAME, ICON_FILE
+from countdown_panel import CountdownPanel
 from desktop_layout import (
     WIDGET_NAMES,
     Builtin,
@@ -57,7 +58,7 @@ from themes import (
     get_theme,
     interpolate_theme,
 )
-from timer_ink import light_background
+from timer_ink import compact_clock, light_background
 from timer_session import TimerSession
 from timers import (
     DEFAULT_TIMER_SETTINGS,
@@ -198,7 +199,7 @@ class DeskHint(InlineTextEditing):
                                          values=tuple(THEMES[key]["name"] for key in self.styles))
         self.style_picker.pack(side="right", padx=(8, 0))
         self.style_picker.bind("<<ComboboxSelected>>", self.preview_edit_style)
-        self.style_label = tk.Label(self.header, text="主题", bd=0, font=FONT_SMALL)
+        self.style_label = tk.Label(self.header, text="软件主题", bd=0, font=FONT_SMALL)
         self.style_label.pack(side="right")
         self.pomodoro_styles = tuple(POMODORO_STYLES)
 
@@ -217,6 +218,7 @@ class DeskHint(InlineTextEditing):
         self.timer_preview_key = None
 
         self.countdown_panel = self.timer_panel = tk.Frame(self.edit_panel, bd=0)
+        self.countdown_editor = CountdownPanel(self)
         self.timer_fields: dict[str, tk.StringVar] = {}
         self.timer_entries: dict[str, ttk.Entry] = {}
         self.timer_first_field = None
@@ -393,7 +395,7 @@ class DeskHint(InlineTextEditing):
             palette = dial_palette(theme) if self.dial_editor.active else settings_palette(theme)
         bg = palette["bg"] if timer_open else palette["toolbar"]
         if timer_open and not self.dial_editor.active:
-            configure_timer_styles(self.root, palette, _png, self.style_picker)
+            configure_timer_styles(self.root, palette, _png, self.style_picker, *self.countdown_editor.pickers.values())
             self.root.configure(bg=bg)
         for widget in (self.edit_panel, self.header, self.edit_tools, self.footer, self.timer_panel):
             widget.configure(bg=bg)
@@ -408,6 +410,8 @@ class DeskHint(InlineTextEditing):
         self.status.configure(bg=bg, fg=palette[self.status_role])
         if self.dial_editor.active:
             self.dial_editor.apply_palette(palette, _png)
+        elif timer_open and self.countdown_editor.pickers:
+            self.countdown_editor.preview_inks(palette)
         self.apply_editor_palette(theme)
         self.content.set_theme(theme)
         if self.format_bar is not None:
@@ -464,7 +468,7 @@ class DeskHint(InlineTextEditing):
 
     def overlay_height(self):
         if self.editing and not self.editing_text:
-            return self.dial_editor.height if self.dial_editor.active else 272
+            return self.dial_editor.height if self.dial_editor.active else 342
         return self.content_height
 
     def resize_overlay(self):
@@ -825,19 +829,7 @@ class DeskHint(InlineTextEditing):
         if self.widget == "pomodoro":
             self.dial_editor.prepare(values)
         else:
-            for child in self.timer_panel.winfo_children():
-                child.destroy()
-            self.timer_reset.pack(side="left")
-            minutes, seconds = divmod(values["countdown_seconds"], 60)
-            fields = (("minutes", "分钟", minutes), ("seconds", "秒", seconds))
-            for index, (key, label, value) in enumerate(fields):
-                pad = (4, 0) if index else (0, 4)
-                self.timer_panel.columnconfigure(index, weight=1, uniform="field")
-                tk.Label(self.timer_panel, text=label, font=FONT_SMALL, bd=0, padx=0, anchor="w").grid(
-                    row=0, column=index, sticky="w", padx=pad, pady=(0, 5))
-                entry = self.timer_entry(self.timer_panel, key, value)
-                entry.grid(row=1, column=index, sticky="ew", padx=pad)
-            self.timer_first_field = self.timer_entries["minutes"]
+            self.countdown_editor.prepare(values)
         self.update_timer_preview()
 
     def timer_entry(self, parent, key, value):
@@ -892,7 +884,20 @@ class DeskHint(InlineTextEditing):
 
     def paint_timer_preview(self, clock):
         photo = None
-        style = self.pomodoro_styles[self.pomodoro_picker.current()] if self.widget == "pomodoro" else "classic"
+        if self.widget == "countdown":
+            palette = self.countdown_editor.preview_inks(self.visual_theme)
+            if self.countdown_editor.style == "compact" and clock != "--:--":
+                try:
+                    preview = compact_clock(clock, scale=self.edit_scale.get(), ink=self.timer_preview.cget("fg"),
+                                            paused=False)
+                    preview.thumbnail((174, 60))
+                    photo = ImageTk.PhotoImage(preview, master=self.timer_preview)
+                except OSError:
+                    pass  # A system without raster fonts can still preview and edit the time.
+            self.timer_preview.configure(text=clock, image=photo or "")
+            self.timer_preview_photo = photo
+            return
+        style = self.pomodoro_styles[self.pomodoro_picker.current()]
         render = clock_renderer(style)
         phase = self.timers["pomodoro"].phase
         palette = self.dial_editor.preview_inks(phase, render is None) if self.dial_editor.active else None
@@ -933,7 +938,7 @@ class DeskHint(InlineTextEditing):
             self.edit_scale.set(scale)
         self.size_label.configure(text=f"{scale:.0%}" if self.dial_editor.active else f"大小 {scale:.0%}")
         self.timer_preview.configure(font=(TIMER_FAMILY, -min(43, round(31 * scale))))
-        if render and self.widget == "pomodoro":
+        if render and self.widget in self.timers:
             self.paint_timer_preview(self.timer_preview.cget("text"))
 
     def adjust_size(self, step, _event):
@@ -982,6 +987,8 @@ class DeskHint(InlineTextEditing):
                 self.notify(str(error), "danger")
                 return
             updated["timers"] = {**updated.get("timers", {}), **timer_settings}
+            if self.widget == "countdown":
+                self.countdown_editor.save_into(updated)
             if self.widget == "pomodoro":
                 chosen = self.pomodoro_styles[self.pomodoro_picker.current()]
                 if chosen != self.pomodoro_style:

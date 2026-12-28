@@ -7,9 +7,11 @@ from unittest.mock import patch
 import app
 import test_workflows as workflows
 import win_api
+from book_clock import CLOCK_PALETTES
+from countdown_panel import COLORS, STYLES
 from desktop_layout import Builtin, views
 from hover_gear import HOLD_SECONDS, WM_MOUSEMOVE
-from model import load_config, new_text_block
+from model import ConfigError, load_config, new_text_block, validate
 from raster_surface import WM_LBUTTONDOWN, WM_LBUTTONUP
 from test_ui import descendants
 
@@ -284,3 +286,66 @@ class ComponentWindows(unittest.TestCase):
         self.assertFalse(h.timers["countdown"].running)
         h.blocks.manager.visible_button.invoke()
         self.assertTrue(self.root.winfo_ismapped())
+
+    def test_countdown_appearance_cancel_save_and_compact_pause_hit_surface(self):
+        h = self.start(pomodoro_color="peach", theme="slate")
+        h.desktop.add("pomodoro")
+        h.desktop.add("countdown")
+        previous = self.flow.path.read_bytes()
+        h.desktop.windows["countdown"].begin_edit()
+        self.root.update()
+        pickers = h.countdown_editor.pickers
+        pickers["countdown_style"].current(tuple(STYLES).index("compact"))
+        for key, palette in CLOCK_PALETTES.items():
+            pickers["countdown_color"].current(tuple(COLORS).index(key))
+            pickers["countdown_color"].event_generate("<<ComboboxSelected>>")
+            self.root.update()
+            self.assertEqual(h.timer_preview["fg"], palette.primary)
+            self.assertTrue(h.timer_preview["image"])
+        self.assertGreaterEqual(h.footer.winfo_height(), h.footer.winfo_reqheight())
+        h.finish_edit()
+        self.assertEqual(self.flow.path.read_bytes(), previous)
+        h.desktop.windows["countdown"].begin_edit()
+        pickers["countdown_style"].current(tuple(STYLES).index("compact"))
+        pickers["countdown_color"].current(tuple(COLORS).index("tide"))
+        h.timer_save.invoke()
+        self.root.update()
+        saved = load_config(self.flow.path)
+        self.assertEqual(saved["countdown_color"], "tide")
+        self.assertEqual(saved["pomodoro_color"], "peach")
+        self.assertEqual(saved["theme"], "slate")
+        c = h.desktop.windows["countdown"]
+        self.assertEqual(c.content.timer_content[3], "compact")
+        self.assertEqual(c.content.timer_content[-2], CLOCK_PALETTES["tide"])
+        self.assertEqual(len(c.content.raster.frames), 1)
+        bounds = c.position, c.overlay_width(), c.overlay_height()
+        with patch.object(h.timers["countdown"], "_clock", return_value=0):
+            self.click(c.content.raster.layer)
+            before = c.content.raster.frames[0].frame.tobytes()
+            self.click(c.content.raster.layer)
+            self.assertTrue(c.content.timer_content[4])
+            self.assertNotEqual(before, c.content.raster.frames[0].frame.tobytes())
+            self.assertEqual(bounds, (c.position, c.overlay_width(), c.overlay_height()))
+            h.change_widget("countdown")
+            self.root.update()
+            self.assertEqual(h.content.timer_content[-2], CLOCK_PALETTES["tide"])
+            h.begin_edit()
+            h.countdown_editor.pickers["countdown_style"].current(0)
+            h.timer_save.invoke()
+            self.root.update()
+            self.assertEqual(h.content.itemcget("clock", "fill"), CLOCK_PALETTES["tide"].primary)
+            self.assertEqual(h.desktop.windows["pomodoro"].content.timer_content[-2], CLOCK_PALETTES["peach"])
+
+    def test_unrecognised_countdown_presets_are_preserved_but_invalid_types_rejected(self):
+        h = self.start(widget="countdown", countdown_color="future_color", countdown_style="future_style")
+        self.assertEqual(h.content.timer_content[3], "classic")
+        self.assertIsNone(h.content.timer_content[-2])
+        h.begin_edit()
+        h.timer_fields["seconds"].set("21")
+        h.timer_save.invoke()
+        saved = load_config(self.flow.path)
+        self.assertEqual(saved["countdown_color"], "future_color")
+        self.assertEqual(saved["countdown_style"], "future_style")
+        for field in ("countdown_color", "countdown_style"):
+            with self.assertRaises(ConfigError):
+                validate({**saved, field: []})

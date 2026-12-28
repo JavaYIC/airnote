@@ -162,6 +162,9 @@ def validate(data):
         raise ConfigError("通用内容格式错误")
     if not _valid_text(data.get("theme", DEFAULT_THEME)):
         raise ConfigError("皮肤格式错误")
+    for key in ("countdown_style", "countdown_color"):
+        if key in data and not _valid_text(data[key]):
+            raise ConfigError("倒计时外观格式错误")
     if data.get("mode", "application") not in ("fixed", "application"):
         raise ConfigError("显示模式格式错误")
     if type(data.get("topmost", True)) is not bool:

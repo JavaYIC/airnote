@@ -23,7 +23,7 @@ from themes import (
     normalize_text_effect,
     resolve_font_family,
 )
-from timer_ink import timer_line
+from timer_ink import compact_clock, countdown_ink, timer_line
 
 WIDTH = 392
 # The menu uses a unique corner key. Text uses neutral gray to keep the
@@ -375,9 +375,10 @@ class HintList(tk.Canvas):
             return
         palette, phase = self.timer_content[-2:]
         if self.transparent and phase == "countdown":
-            ink = get_theme("paper" if self.light_backdrop else "slate")["text"]
-            for tag in ("clock", "key", "muted"):
-                self.itemconfigure(tag, fill=ink)
+            ink = countdown_ink(palette, self.light_backdrop)
+            self.itemconfigure("clock", fill=ink)
+            self.itemconfigure("key", fill=palette.focus if palette else ink)
+            self.itemconfigure("muted", fill=palette.rest if palette else ink)
         elif palette:
             self.itemconfigure("clock", fill=palette.primary)
             self.itemconfigure("key", fill=palette.accent(phase))
@@ -407,6 +408,14 @@ class HintList(tk.Canvas):
     def render_timer(self, label, clock, hint="", style="classic", paused=False, palette=None, phase=None):
         """Render a stable, transparent timer with a separate tabular clock."""
         self.timer_content = (label, clock, hint, style, paused, palette, phase)
+        if style == "compact" and phase == "countdown":
+            try:
+                frame = compact_clock(clock, scale=self.text_scale, ink=countdown_ink(palette, self.light_backdrop),
+                                      paused=paused)
+            except OSError:
+                pass  # Keep the classic Tk layout and hit target if rasterization fails.
+            else:
+                return self._render_face(frame, hint, palette, phase, style)
         render = clock_renderer(style)
         if render:
             try:

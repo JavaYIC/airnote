@@ -4,9 +4,10 @@ import ctypes
 from ctypes import wintypes
 from functools import lru_cache
 
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from glyph_bitmap import text_mask
+from themes import TIMER_FAMILY, get_theme
 from win_api import gdi32, user32
 
 user32.GetDC.argtypes = [wintypes.HWND]
@@ -47,3 +48,22 @@ def timer_line(text, family, size, ink, strong):
     fill.putalpha(mask)
     outline.alpha_composite(fill)
     return outline
+
+
+def compact_clock(clock, *, scale, ink, paused):
+    """Reserve space for a pause mark to keep digits still on successive clicks."""
+    digits = timer_line(clock, TIMER_FAMILY, round(38 * scale), ink, True)
+    bar = max(2, round(3 * scale))
+    frame = Image.new("RGBA", (digits.width + 5 * bar, digits.height))
+    frame.alpha_composite(digits)
+    if paused:
+        draw = ImageDraw.Draw(frame)
+        for offset in (1, 3):
+            x = digits.width + bar * offset
+            draw.rounded_rectangle((x, frame.height // 3, x + bar - 1, frame.height * 2 // 3),
+                                   radius=bar // 2, fill=ink)
+    return frame
+
+
+def countdown_ink(palette, light_backdrop):
+    return palette.primary if palette else get_theme("paper" if light_backdrop else "slate")["text"]
